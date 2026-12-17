@@ -2482,6 +2482,36 @@ describe("opencode2 setup", () => {
     }
   })
 
+  for (const name of ["context", "compaction", "generate", "title"]) {
+    test(`session.${name} preserves another provider's options`, async () => {
+      const { ctx, hooks, sessionLocations } = fakeContext()
+      const sessionID = `foreign-${name}`
+      sessionLocations.set(sessionID, "/proj")
+      await setupPlugin(ctx)
+      const hook = hooks.get(`session.${name}`)!
+      const event = { sessionID, agent: "build", model: { providerID: "other", id: "model" }, messages: [] }
+      const options = { temperature: 0, opencodeSessionEditsDenied: "foreign" }
+      const request = { ...event, options }
+      await hook(request)
+      expect(request.options).toBe(options)
+      expect(options).toEqual({ temperature: 0, opencodeSessionEditsDenied: "foreign" })
+      expect(getSessionDirectory(sessionID)).toBe("/proj")
+      expect(isCompactionSession(sessionID)).toBe(name === "compaction")
+      await hook(event)
+      expect(event).not.toHaveProperty("options")
+    })
+  }
+
+  test("session.context leaves options absent without permissions or a known provider", async () => {
+    const { ctx, hooks } = fakeContext()
+    await setupPlugin(ctx)
+    for (const model of [{ providerID: "other", id: "model" }, undefined]) {
+      const event = { sessionID: "foreign-missing", agent: "build", model, messages: [] }
+      await hooks.get("session.context")!(event)
+      expect(event).not.toHaveProperty("options")
+    }
+  })
+
   test("the session context carries the active host agent into provider options", async () => {
     const { ctx, hooks, sessionLocations } = fakeContext()
     sessionLocations.set("s-plan-agent", "/proj")
@@ -2549,7 +2579,7 @@ describe("opencode2 setup", () => {
       return { id: "s-retry", location: { directory: "/proj" }, permissions: [{ action: "edit", resource: "*", effect: "deny" }] }
     }
     await setupPlugin(ctx)
-    const event = { sessionID: "s-retry", agent: "plan", options: {} as Record<string, unknown> }
+    const event = { sessionID: "s-retry", agent: "plan", model: { providerID: "cursor" }, options: {} as Record<string, unknown> }
     await hooks.get("session.context")!(event)
     expect(reads).toBe(2)
     expect(event.options.opencodeSessionEditsDenied).toBe(true)
@@ -2570,6 +2600,7 @@ describe("opencode2 setup", () => {
     const event = {
       sessionID: "s-compact",
       agent: "compaction",
+      model: { providerID: "cursor" },
       options: { opencodeSessionEditsDenied: true } as Record<string, unknown>,
     }
     await hooks.get("session.context")!(event)

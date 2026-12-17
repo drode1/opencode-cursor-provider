@@ -140,15 +140,18 @@ function eventPayload(event: any): any {
 }
 
 function markCompactionAndOptions(
-  event: Pick<SessionContext, "sessionID" | "options">,
+  event: Pick<SessionContext, "sessionID" | "model" | "options">,
   isCompaction: boolean,
-): void {
+): SessionContext["options"] {
   markCompactionSession(event.sessionID, isCompaction)
+  // The session marker is shared, but each provider validates its own request options.
+  if (event.model?.providerID !== CURSOR_PROVIDER_ID) return
   // Keep the request-local flag authoritative. Explicit false prevents a
   // concurrent title/generate/primary request for the same session from
   // inheriting the process-wide fallback marker.
   event.options ??= {}
   event.options[CURSOR_COMPACTION_OPTION] = isCompaction
+  return event.options
 }
 
 type PendingPermissionCall = { sessionID: string; callID: string }
@@ -624,14 +627,13 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
         // Count turns as activity even when the event stream is unavailable.
         refreshModelsOnContext?.()
         event.messages = preserveNativeToolResults(event.messages, refusals)
-        markCompactionAndOptions(event, event.agent === "compaction")
-        event.options ??= {}
-        event.options[CURSOR_HOST_AGENT_OPTION] = event.agent
-        if (event.model?.providerID === CURSOR_PROVIDER_ID) {
+        const options = markCompactionAndOptions(event, event.agent === "compaction")
+        if (options) {
+          options[CURSOR_HOST_AGENT_OPTION] = event.agent
           await awaitHostHistoryRewrite(opencodeGlobalCacheDir(), event.sessionID)
+          delete options[CURSOR_SESSION_EDITS_DENIED_OPTION]
+          delete options[CURSOR_SESSION_PERMISSIONS_UNAVAILABLE_OPTION]
         }
-        delete event.options[CURSOR_SESSION_EDITS_DENIED_OPTION]
-        delete event.options[CURSOR_SESSION_PERMISSIONS_UNAVAILABLE_OPTION]
         // A compaction that delivers a plan approval applies the held turn's
         // rules. Its own session read stays best effort and reads none, like
         // the classic plugin.
@@ -641,11 +643,11 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
         }
         const info = await loadSessionForPermissions(() => ctx.session.get({ sessionID: event.sessionID })).catch(() => undefined)
         if (!info) {
-          event.options[CURSOR_SESSION_PERMISSIONS_UNAVAILABLE_OPTION] = true
+          if (options) options[CURSOR_SESSION_PERMISSIONS_UNAVAILABLE_OPTION] = true
           return
         }
         markSessionDirectory(event.sessionID, info.location.directory)
-        event.options[CURSOR_SESSION_EDITS_DENIED_OPTION] = sessionRulesDenyEdits(info.permissions)
+        if (options) options[CURSOR_SESSION_EDITS_DENIED_OPTION] = sessionRulesDenyEdits(info.permissions)
       }),
     )
 
