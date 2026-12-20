@@ -24,7 +24,9 @@ Host guides: [OpenCode clones](https://github.com/oakimov/opencode-plugin-compat
 
 ## Demo
 
-![OpenCode running a Grok model via cursor-opencode-provider](https://raw.githubusercontent.com/oakimov/cursor-opencode-provider/main/assets/opencode-grok.png)
+**Demo data:** The plugin loaded a synthetic Cursor catalog from an isolated cache. This terminal screenshot shows the resulting model names in `fzf`, including a separate 1M context option for Claude Sonnet.
+
+![Cursor models in fzf with Composer 2.5 selected](docs/screenshots/cursor-models.png)
 
 ## Features
 
