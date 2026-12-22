@@ -71,8 +71,7 @@
     "./rpc": {
       "types": "./dist/opencode2/usage-rpc.d.ts",
       "import": "./dist/opencode2/usage-rpc.js"
-    },
-    "./gui-experimental": "./dist/gui-experimental.cjs"
+    }
   },
   "files": [
     "dist",
