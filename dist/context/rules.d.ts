@@ -2,7 +2,10 @@ export type OpencodeJson = {
     instructions?: string[];
     permission?: unknown;
     plugin?: string[];
-    plugins?: string[];
+    plugins?: Array<string | {
+        package: string;
+        options?: unknown;
+    }>;
     mcp?: Record<string, unknown>;
 };
 /** Same truthy rule as OpenCode's Flag.OPENCODE_DISABLE_PROJECT_CONFIG. */

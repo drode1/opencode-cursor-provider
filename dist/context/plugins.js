@@ -29,7 +29,12 @@ async function listLocalPlugins(dir) {
 export async function collectPlugins(workspaceRoot, config) {
     const out = [];
     const seen = new Set();
-    for (const id of [...(config.plugin ?? []), ...(config.plugins ?? [])]) {
+    for (const entry of [...(config.plugin ?? []), ...(config.plugins ?? [])]) {
+        // Freshly parsed options have a new object identity on every turn.
+        const spec = typeof entry === "string" ? entry : entry?.package;
+        if (typeof spec !== "string")
+            continue;
+        const id = spec.replace(/^([a-z][\w+.-]*:\/\/)[^/]*@/i, "$1");
         if (!id || seen.has(id))
             continue;
         seen.add(id);

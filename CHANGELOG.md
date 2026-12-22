@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Keep plugin metadata stable across turns when OpenCode configures package options. Omit URL credentials from that metadata.
+
 - Rune: strip credentials from Git remotes before caching context and omit the unsupported Electron composer pill from the Rune package.
 
 - В OpenCode 2.x плагин больше не добавляет параметры Cursor в запросы других провайдеров и не удаляет их одноимённые параметры.
