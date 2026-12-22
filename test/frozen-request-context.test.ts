@@ -630,6 +630,26 @@ describe("frozen request_context", () => {
     expect(slimMetaTools(empty.context)).toEqual([])
   })
 
+  it("keeps configured plugin identities stable across fresh options and hides inline credentials", async () => {
+    const configPath = path.join(root, "opencode.json")
+    const id = "conv-plugin-options"
+    try {
+      for (const value of ["first", "second"]) {
+        await writeFile(configPath, JSON.stringify({
+          plugin: ["alpha"],
+          plugins: [{ package: "alpha", options: { value } },
+            { package: "git+https://user:secret@example.invalid/pkg.git#v1", options: { value } }],
+        }))
+        const result = await getOrBuildRequestContext(id, { workspaceRoot: root })
+        expect(result.context.hooks_additional_context).toBe(
+          "opencode-plugin:npm:alpha\nopencode-plugin:npm:git+https://example.invalid/pkg.git#v1",
+        )
+      }
+    } finally {
+      await rm(configPath, { force: true })
+    }
+  })
+
   it("appends a plugin line at the tail instead of re-sorting", async () => {
     const conversationId = "conv-plugin-append"
     const pluginDir = path.join(root, ".opencode", "plugins")

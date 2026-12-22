@@ -6,7 +6,7 @@ export type OpencodeJson = {
   instructions?: string[]
   permission?: unknown
   plugin?: string[]
-  plugins?: string[]
+  plugins?: Array<string | { package: string; options?: unknown }>
   mcp?: Record<string, unknown>
 }
 
