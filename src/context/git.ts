@@ -56,7 +56,8 @@ export async function collectGit(workspaceRoot: string): Promise<GitFacts> {
     const m = line.match(/^(\S+)\s+(\S+)\s+\(fetch\)/)
     if (!m) continue
     remote_names.push(m[1]!)
-    remote_urls.push(m[2]!)
+    // Remove userinfo before either context representation is cached.
+    remote_urls.push(m[2]!.replace(/^([a-z][\w+.-]*:\/\/)[^/]*@/i, "$1").replace(/^[^/:@]+@(?=[^/]+:)/, ""))
   }
   const primary = remote_urls[0] ?? ""
   let repo_owner = ""

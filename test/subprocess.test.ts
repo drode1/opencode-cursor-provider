@@ -90,7 +90,7 @@ describe("hidden child processes", () => {
   test("every git command of a turn's context runs hidden", async () => {
     const replies: Record<string, string> = {
       "rev-parse --show-toplevel": "/repo\n",
-      "remote -v": "origin\tgit@example.com:owner/name.git (fetch)\n",
+      "remote -v": "origin\thttps://oauth2:fake%40secret@example.com/owner/name.git (fetch)\nbackup\tgit@example.com:owner/name.git (fetch)\n",
       "rev-parse --abbrev-ref HEAD": "main\n",
       "status --porcelain -b": "## main\n",
     }
@@ -102,6 +102,9 @@ describe("hidden child processes", () => {
     }) as never)
     restores.push(() => spy.mockRestore())
     const facts = await collectGit("/repo/sub")
+    expect(facts.repositoryInfo[0]?.remote_urls).toEqual(["https://example.com/owner/name.git", "example.com:owner/name.git"])
+    expect(facts.gitRepos[0]?.remote_url).toBe("https://example.com/owner/name.git")
+    expect(JSON.stringify(facts)).not.toContain("fake%40secret")
     expect(facts.gitRepos[0]?.branch_name).toBe("main")
     expect(facts.statusComplete).toBe(true)
     const calls = spy.mock.calls as unknown as ExecFileCall[]
