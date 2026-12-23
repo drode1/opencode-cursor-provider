@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- The `cursor.usage` RPC sends a `retry` event before the provider waits 3 s or more to try Cursor again (High Load), so a client can show why nothing happens.
+
 ### Fixed
 
 - Стабилизировал контекст Cursor при повторном чтении плагинов с параметрами и скрыл данные входа в URL пакетов.

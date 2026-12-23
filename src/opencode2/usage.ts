@@ -11,6 +11,7 @@
 import { CursorAuthError, isRejectedCredentialError } from "../errors.js"
 import { errorMessage, trace } from "../debug.js"
 import { cursorApiBaseURL, cursorWebsiteURL } from "../plugin-core.js"
+import { onRetryNotice } from "../retry-notice.js"
 import { CURSOR_PROVIDER_ID } from "../shared.js"
 import {
   readUsage,
@@ -138,6 +139,12 @@ export async function registerCursorUsage(
     },
   })
 
+  const stopRetryNotices = onRetryNotice((notice) => {
+    void registration?.events.emit("retry", { ...notice }).catch((error: unknown) => {
+      trace(`opencode2 usage: retry event failed: ${errorMessage(error)}`)
+    })
+  })
+
   const watched = () => !disposed && now() - lastReadAt <= CONSUMER_WINDOW_MS
 
   return {
@@ -158,6 +165,7 @@ export async function registerCursorUsage(
     },
     dispose: async () => {
       disposed = true
+      stopRetryNotices()
       unfollow()
       await registration?.dispose()
     },
