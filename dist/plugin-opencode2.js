@@ -2074,7 +2074,7 @@ function announceLogPath(filePath) {
   } catch {}
 }
 function debugBannerLine() {
-  return `--- cursor-provider debug (pid ${process.pid}) ${new Date().toISOString()} ` + `copy=#${MODULE_COPY} module=${new URL("./debug.js", import.meta.url).href} ---
+  return `--- cursor-provider debug (pid ${process.pid}) ${new Date().toISOString()} ` + `copy=#${MODULE_COPY} module=${import.meta.url} ---
 `;
 }
 function copyTag() {
@@ -7296,19 +7296,38 @@ async function notifyHostInterrupt(openCodeSessionId, reason, at = Date.now()) {
   await Promise.allSettled([...listeners].map(async (listener) => listener(openCodeSessionId, reason, at)));
 }
 
-// dist/run-handoff.js
-var LISTENERS2 = Symbol.for("cursor-opencode-provider.run-handoff-listeners.v1");
+// dist/retry-notice.js
+var RETRY_NOTICE_MIN_MS = 3000;
+var LISTENERS2 = Symbol.for("cursor-opencode-provider.retry-notice-listeners");
 var globals2 = globalThis;
-var listeners2 = globals2[LISTENERS2] ??= new Map;
-function onRunHandoff(copyId, listener) {
-  listeners2.set(copyId, listener);
+var listeners2 = globals2[LISTENERS2] ??= new Set;
+function onRetryNotice(listener) {
+  listeners2.add(listener);
   return () => {
-    if (listeners2.get(copyId) === listener)
-      listeners2.delete(copyId);
+    listeners2.delete(listener);
+  };
+}
+function notifyRetry(sessionID, delayMs) {
+  if (delayMs < RETRY_NOTICE_MIN_MS)
+    return;
+  const notice = { ...sessionID ? { sessionID } : {}, seconds: Math.round(delayMs / 1000) };
+  for (const listener of listeners2)
+    listener(notice);
+}
+
+// dist/run-handoff.js
+var LISTENERS3 = Symbol.for("cursor-opencode-provider.run-handoff-listeners.v1");
+var globals3 = globalThis;
+var listeners3 = globals3[LISTENERS3] ??= new Map;
+function onRunHandoff(copyId, listener) {
+  listeners3.set(copyId, listener);
+  return () => {
+    if (listeners3.get(copyId) === listener)
+      listeners3.delete(copyId);
   };
 }
 async function requestRunHandoff(copyId, openCodeSessionId) {
-  const results = await Promise.allSettled([...listeners2].filter(([id]) => id !== copyId).map(([, listener]) => listener(openCodeSessionId)));
+  const results = await Promise.allSettled([...listeners3].filter(([id]) => id !== copyId).map(([, listener]) => listener(openCodeSessionId)));
   const total = { released: 0, busy: false, unfinished: false };
   for (const result of results) {
     if (result.status === "rejected") {
@@ -16885,9 +16904,9 @@ var STAGED_IMAGE_TTL_MS = 10 * 60000;
 var MAX_RETAINED_IMAGE_BYTES = 8 * MAX_STAGED_IMAGE_BYTES;
 var PENDING_IMAGES = Symbol.for("cursor-opencode-provider.pending-images");
 var SAVING_IMAGES = Symbol.for("cursor-opencode-provider.saving-images");
-var globals3 = globalThis;
-var pending2 = globals3[PENDING_IMAGES] ??= new Map;
-var saving = globals3[SAVING_IMAGES] ??= new Map;
+var globals4 = globalThis;
+var pending2 = globals4[PENDING_IMAGES] ??= new Map;
+var saving = globals4[SAVING_IMAGES] ??= new Map;
 
 class StagedImageTooLargeError extends Error {
   constructor(bytes) {
@@ -18230,8 +18249,8 @@ function skillsBridge() {
 
 // dist/context/skills.js
 var HOST_SKILL_FILES = Symbol.for("cursor-opencode-provider.host-skill-files");
-var globals4 = globalThis;
-var byDirectory = globals4[HOST_SKILL_FILES] ??= new Map;
+var globals5 = globalThis;
+var byDirectory = globals5[HOST_SKILL_FILES] ??= new Map;
 var MAX_DIRECTORIES = 64;
 var CATALOG = /<available_skills>([\s\S]*?)<\/available_skills>/;
 var ENTRY_OC2 = /<skill>\s*<id>([\s\S]*?)<\/id>\s*<name>[\s\S]*?<\/name>\s*<description>([\s\S]*?)<\/description>\s*<\/skill>/g;
@@ -23756,6 +23775,7 @@ function waitForNetwork(outage, failure, owner) {
   return waitWithRetryCancellation(owner, (signal) => waitOffline(outage, failure, signal));
 }
 function sleepForRetry(delayMs, owner) {
+  notifyRetry(owner.stoppedWithSessionId, delayMs);
   return waitWithRetryCancellation(owner, (signal) => new Promise((resolve, reject) => {
     const timer = setTimeout(finish, delayMs);
     const onAbort = () => finish(new CursorLocalCancellationError("Cursor retry cancelled"));
@@ -31538,7 +31558,7 @@ function verifiedLocalEntry(moduleUrl) {
     return;
   }
 }
-function resolveAiSdkPackageSpec(moduleUrl = new URL("./opencode2/catalog.js", import.meta.url).href, env = process.env) {
+function resolveAiSdkPackageSpec(moduleUrl = import.meta.url, env = process.env) {
   const devEntry = env.CURSOR_OPENCODE2_DEV_ENTRY;
   if (devEntry)
     return `aisdk:${pathToFileURL2(devEntry).href}`;
@@ -32776,7 +32796,14 @@ var cursorUsageRpc = {
     }
   },
   events: {
-    changed: { schema: usageState }
+    changed: { schema: usageState },
+    retry: {
+      schema: {
+        type: "object",
+        properties: { sessionID: { type: "string" }, seconds: { type: "number" } },
+        required: ["seconds"]
+      }
+    }
   }
 };
 
@@ -32869,6 +32896,11 @@ async function registerCursorUsage(ctx, options = {}) {
       return read(refresh ? USAGE_FRESH_MS : USAGE_REFRESH_MS, refresh);
     }
   });
+  const stopRetryNotices = onRetryNotice((notice) => {
+    registration?.events.emit("retry", { ...notice }).catch((error) => {
+      trace(`opencode2 usage: retry event failed: ${errorMessage(error)}`);
+    });
+  });
   const watched = () => !disposed && now() - lastReadAt <= CONSUMER_WINDOW_MS;
   return {
     executionEnded: (sessionID) => {
@@ -32887,6 +32919,7 @@ async function registerCursorUsage(ctx, options = {}) {
     },
     dispose: async () => {
       disposed = true;
+      stopRetryNotices();
       unfollow();
       await registration?.dispose();
     }
@@ -33201,7 +33234,7 @@ async function dispatchHostEventBridge(input) {
 }
 
 // dist/plugin.js
-var MODULE_URL = new URL("./index.js", new URL("./plugin.js", import.meta.url).href).href;
+var MODULE_URL = new URL("./index.js", import.meta.url).href;
 function droppedVariant(input) {
   if (input.agent === "title")
     return;

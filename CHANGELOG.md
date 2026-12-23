@@ -2,12 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- The `cursor.usage` RPC sends a `retry` event before the provider waits 3 s or more to try Cursor again (High Load), so a client can show why nothing happens.
+
 ### Fixed
 
-- Rune package: the OpenCode 2 server entry is bundled into one file, which makes OpenCode start about 0.1 s faster.
-- Keep plugin metadata stable across turns when OpenCode configures package options. Omit URL credentials from that metadata.
+- Стабилизировал контекст Cursor при повторном чтении плагинов с параметрами и скрыл данные входа в URL пакетов.
 
-- Rune: strip credentials from Git remotes before caching context and omit the unsupported Electron composer pill from the Rune package.
+- Удалил логин и пароль из адресов Git до сохранения и отправки контекста в Cursor.
 
 - В OpenCode 2.x плагин больше не добавляет параметры Cursor в запросы других провайдеров и не удаляет их одноимённые параметры.
 - OpenCode 2.x usage view shows the allowance of Enterprise and team members for whom Cursor's usage service reports no plan usage, read from the Cursor dashboard's usage summary for the account's team: the member's own allowance as Total, otherwise the team's pooled allowance as Team, with on-demand usage and the dashboard's billing cycle. An empty billing cycle no longer sets a wrong reset ([#272](https://github.com/oakimov/cursor-opencode-provider/issues/272), [@lazyalex616](https://github.com/lazyalex616)).

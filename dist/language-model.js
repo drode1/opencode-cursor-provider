@@ -19,6 +19,7 @@ import { isExchangeableApiKey } from "./auth.js";
 import { resolveBearerToken } from "./auth-renewal.js";
 import { buildRunRequest, buildHeartbeat, buildCancelAction, buildExecHeartbeat } from "./protocol/request.js";
 import { onHostInterrupt } from "./host-interrupt.js";
+import { notifyRetry } from "./retry-notice.js";
 import { onRunHandoff, requestRunHandoff } from "./run-handoff.js";
 import { decodeFramePayload } from "./protocol/framing.js";
 import { debugWalkTurnEnded, decodeMessage, encodeMessage } from "./protocol/messages.js";
@@ -290,6 +291,7 @@ function waitForNetwork(outage, failure, owner) {
     return waitWithRetryCancellation(owner, (signal) => waitOffline(outage, failure, signal));
 }
 function sleepForRetry(delayMs, owner) {
+    notifyRetry(owner.stoppedWithSessionId, delayMs);
     return waitWithRetryCancellation(owner, (signal) => new Promise((resolve, reject) => {
         const timer = setTimeout(finish, delayMs);
         const onAbort = () => finish(new CursorLocalCancellationError("Cursor retry cancelled"));

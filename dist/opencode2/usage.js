@@ -10,6 +10,7 @@
 import { CursorAuthError, isRejectedCredentialError } from "../errors.js";
 import { errorMessage, trace } from "../debug.js";
 import { cursorApiBaseURL, cursorWebsiteURL } from "../plugin-core.js";
+import { onRetryNotice } from "../retry-notice.js";
 import { CURSOR_PROVIDER_ID } from "../shared.js";
 import { readUsage, usageAccountKey, UsageAccountChangedError, isUsageAccountChanged, USAGE_FRESH_MS, USAGE_REFRESH_MS, watchUsage, } from "../usage-cache.js";
 import { fetchCursorUsage } from "../usage-fetch.js";
@@ -119,6 +120,11 @@ export async function registerCursorUsage(ctx, options = {}) {
             return read(refresh ? USAGE_FRESH_MS : USAGE_REFRESH_MS, refresh);
         },
     });
+    const stopRetryNotices = onRetryNotice((notice) => {
+        void registration?.events.emit("retry", { ...notice }).catch((error) => {
+            trace(`opencode2 usage: retry event failed: ${errorMessage(error)}`);
+        });
+    });
     const watched = () => !disposed && now() - lastReadAt <= CONSUMER_WINDOW_MS;
     return {
         executionEnded: (sessionID) => {
@@ -141,6 +147,7 @@ export async function registerCursorUsage(ctx, options = {}) {
         },
         dispose: async () => {
             disposed = true;
+            stopRetryNotices();
             unfollow();
             await registration?.dispose();
         },

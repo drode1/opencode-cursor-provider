@@ -6,6 +6,7 @@
  *   client.rpc(cursorUsageRpc).get({ refresh: true }) refetches unless the
  *     snapshot is under 30 s old
  *   client.rpc(cursorUsageRpc).events.on("changed", (event) => event.data)
+ *   client.rpc(cursorUsageRpc).events.on("retry", (event) => event.data)
  *
  * `UsageState` is `{ snapshot: CursorUsageSnapshot | null, error?, retryAt? }`.
  */
@@ -31,6 +32,14 @@ export const cursorUsageRpc = {
     },
     events: {
         changed: { schema: usageState },
+        /** The provider waits `seconds` before it tries Cursor again, for example on High Load. */
+        retry: {
+            schema: {
+                type: "object",
+                properties: { sessionID: { type: "string" }, seconds: { type: "number" } },
+                required: ["seconds"],
+            },
+        },
     },
 };
 export default cursorUsageRpc;
