@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Rune package: the OpenCode 2 server entry is bundled into one file, which makes OpenCode start about 0.1 s faster.
 - Keep plugin metadata stable across turns when OpenCode configures package options. Omit URL credentials from that metadata.
 
 - Rune: strip credentials from Git remotes before caching context and omit the unsupported Electron composer pill from the Rune package.
