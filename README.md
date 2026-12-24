@@ -24,9 +24,9 @@ Host guides: [OpenCode clones](https://github.com/oakimov/opencode-plugin-compat
 
 ## Demo
 
-**Demo data:** The plugin loaded a synthetic Cursor catalog from an isolated cache. This terminal screenshot shows the resulting model names in `fzf`, including a separate 1M context option for Claude Sonnet.
+**Demo data:** The plugin loaded a synthetic Cursor catalog from an isolated cache. This screenshot shows those models in the OpenCode 2.x picker, including the separate 1M entry for Claude Sonnet.
 
-![Cursor models in fzf with Composer 2.5 selected](docs/screenshots/cursor-models.png)
+![Cursor models in the OpenCode 2.x picker with Composer 2.5 selected](docs/screenshots/cursor-models.png)
 
 ## Features
 
