@@ -5,6 +5,11 @@
 ### Added
 
 - The `cursor.usage` RPC sends a `retry` event before the provider waits 3 s or more to try Cursor again (High Load), so a client can show why nothing happens.
+- OpenCode 2.x accepts a compaction summary that another plugin supplies on a Cursor model, for example one the agent wrote. The next turn starts a new Cursor conversation from that summary and the recent messages, whichever plugin loads first. Cursor still summarizes every other compaction itself.
+
+### Changed
+
+- Refreshed Cursor pricing and context metadata from the current model documentation, including newly listed Claude 5.6, Gemini Helium, and Amazon Ergo models.
 
 ### Fixed
 

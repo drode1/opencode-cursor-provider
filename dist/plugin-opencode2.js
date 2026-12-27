@@ -22288,6 +22288,11 @@ function occupancyValidationCounters(details, prior, outputTokens = 1) {
 
 // dist/pricing-data.js
 var CURSOR_MODEL_COSTS = {
+  "amazon-ergo": {
+    input: 1.1,
+    output: 3.3,
+    cache_read: 0.033
+  },
   "claude-fable-5": {
     input: 10,
     output: 50,
@@ -22390,6 +22395,12 @@ var CURSOR_MODEL_COSTS = {
     cache_read: 0.4,
     cache_write: 10
   },
+  "claude-opus-5-6": {
+    input: 4,
+    output: 20,
+    cache_read: 0.2,
+    cache_write: 5
+  },
   "claude-opus-5-fast": {
     input: 10,
     output: 50,
@@ -22427,6 +22438,12 @@ var CURSOR_MODEL_COSTS = {
     cache_write: 2.5
   },
   "claude-sonnet-5-5": {
+    input: 2,
+    output: 10,
+    cache_read: 0.1,
+    cache_write: 2.5
+  },
+  "claude-sonnet-5-6": {
     input: 2,
     output: 10,
     cache_read: 0.1,
@@ -22506,6 +22523,11 @@ var CURSOR_MODEL_COSTS = {
     input: 3,
     output: 15,
     cache_read: 0.15
+  },
+  "gemini-helium": {
+    input: 1.5,
+    output: 7.5,
+    cache_read: 0.075
   },
   "glm-5.2": {
     input: 1.4,
@@ -23082,6 +23104,10 @@ var CURSOR_UNPRICED_MODEL_REASONS = {
   default: "Cursor does not publish a uniform Auto token rate across routes and plans"
 };
 var CURSOR_MODEL_CONTEXTS = {
+  "amazon-ergo": {
+    maxContext: 300000,
+    maxContextForMaxMode: 1e6
+  },
   "claude-fable-5": {
     maxContext: 300000,
     maxContextForMaxMode: 1e6
@@ -23125,6 +23151,10 @@ var CURSOR_MODEL_CONTEXTS = {
     maxContext: 300000,
     maxContextForMaxMode: 1e6
   },
+  "claude-opus-5-6": {
+    maxContext: 300000,
+    maxContextForMaxMode: 1e6
+  },
   "claude-sonnet-4": {
     maxContext: 200000,
     maxContextForMaxMode: 1e6
@@ -23143,6 +23173,10 @@ var CURSOR_MODEL_CONTEXTS = {
   },
   "claude-sonnet-5-5": {
     maxContext: 200000,
+    maxContextForMaxMode: 1e6
+  },
+  "claude-sonnet-5-6": {
+    maxContext: 300000,
     maxContextForMaxMode: 1e6
   },
   "composer-2.5": {
@@ -23193,6 +23227,10 @@ var CURSOR_MODEL_CONTEXTS = {
   },
   "gemini-4-neon": {
     maxContext: 200000,
+    maxContextForMaxMode: 1e6
+  },
+  "gemini-helium": {
+    maxContext: 300000,
     maxContextForMaxMode: 1e6
   },
   "glm-5.2": {
@@ -33079,6 +33117,48 @@ async function summarizeThroughModel(language, callOptions) {
   return { summary };
 }
 
+// dist/opencode2/supplied-summary.js
+var SUPPLIED_SUMMARIES = Symbol.for("opencode.host.supplied-summaries");
+function suppliedSummaries() {
+  const registry = globalThis;
+  return registry[SUPPLIED_SUMMARIES] ??= { providers: new Set, requests: new Set };
+}
+function compactions(messages) {
+  return (messages ?? []).filter((item) => {
+    const message = item;
+    return message?.type === "compaction" && typeof message.id === "string";
+  });
+}
+function runningCompactionID(messages) {
+  return compactions(messages).filter((message) => message.status === "running").at(-1)?.id;
+}
+var answers = processShared("compaction-answers.v1", () => new Map);
+var MAX_COMPACTION_ANSWERS = 256;
+function rememberCompactionAnswer(sessionID, compactionID, summary) {
+  answers.delete(sessionID);
+  answers.set(sessionID, { compactionID, ...summary === undefined ? {} : { summary } });
+  for (const oldest of answers.keys()) {
+    if (answers.size <= MAX_COMPACTION_ANSWERS)
+      break;
+    answers.delete(oldest);
+  }
+}
+async function settleCompactionAnswer(sessionID, readMessages, noteRewrite) {
+  const answer = answers.get(sessionID);
+  if (!answer)
+    return;
+  const messages = await readMessages();
+  if (!messages)
+    return;
+  const finished = compactions(messages).filter((message) => message.id === answer.compactionID).at(-1);
+  if (finished?.status === "running")
+    return;
+  if (finished?.status === "completed" && finished.summary !== answer.summary)
+    await noteRewrite(answer.compactionID);
+  if (answers.get(sessionID) === answer)
+    answers.delete(sessionID);
+}
+
 // dist/classic-tool-results.js
 var record6 = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
 function normalizeClassicInterruptedResults(messages) {
@@ -34040,6 +34120,7 @@ var plugin = {
         trace(`session directory: session.get failed sessionID=${sessionID}: ${String(error)}`);
       }
     };
+    suppliedSummaries().providers.add(CURSOR_PROVIDER_ID);
     const answerCursorCompaction = async (event) => {
       const providerOptions = { ...event.options };
       delete providerOptions[CURSOR_COMPACTION_HOOK_OPTION];
@@ -34053,6 +34134,15 @@ var plugin = {
         if (isBackgroundCompaction(event.messages, context, CURSOR_PROVIDER_ID)) {
           event.options[CURSOR_COMPACTION_HOOK_OPTION] = "declined";
           return;
+        }
+        await settleSuppliedSummary(ctx, event.sessionID, context);
+        const compactionID = runningCompactionID(context);
+        if (compactionID) {
+          rememberCompactionAnswer(event.sessionID, compactionID);
+          if (event.result || suppliedSummaries().requests.has(compactionID)) {
+            trace(`compaction hook: another plugin supplies the summary sessionID=${event.sessionID}`);
+            return;
+          }
         }
         const { providerID, id, variant: selected } = event.model;
         const listed = await hostModels?.list();
@@ -34093,6 +34183,8 @@ var plugin = {
           }
         });
         event.result = { summary };
+        if (compactionID)
+          rememberCompactionAnswer(event.sessionID, compactionID, summary);
         trace(`compaction hook: answered sessionID=${event.sessionID} variant=${event.model.variant ?? "-"} ` + `chars=${summary.length}`);
       } catch (error) {
         const failure = compactionFailure(error, phase);
@@ -34108,6 +34200,7 @@ var plugin = {
       const options = markCompactionAndOptions(event, event.agent === "compaction");
       if (options) {
         options[CURSOR_HOST_AGENT_OPTION] = event.agent;
+        await settleSuppliedSummary(ctx, event.sessionID);
         await awaitHostHistoryRewrite(opencodeGlobalCacheDir(), event.sessionID);
         delete options[CURSOR_SESSION_EDITS_DENIED_OPTION];
         delete options[CURSOR_SESSION_PERMISSIONS_UNAVAILABLE_OPTION];
@@ -34363,6 +34456,14 @@ function waitForHostSwitchReaction(sessionID, agent, timeoutMs) {
   waiters.add(waiter);
   return { reacted, cancel: waiter.cancel };
 }
+function settleSuppliedSummary(ctx, sessionID, messages) {
+  return settleCompactionAnswer(sessionID, async () => messages ?? await ctx.session.context?.({ sessionID }).catch(() => {
+    return;
+  }), (compactionID) => {
+    trace(`supplied summary: rebuilding from host history sessionID=${sessionID}`);
+    return noteHostHistoryRewrite(opencodeGlobalCacheDir(), sessionID, compactionID);
+  });
+}
 function subscribeSessionActivity(ctx, onEvent, onCredentialSwitch, onToolEvent, onStreamClosed) {
   try {
     const controller = new AbortController;
@@ -34379,6 +34480,11 @@ function subscribeSessionActivity(ctx, onEvent, onCredentialSwitch, onToolEvent,
           if (event.type === "session.compaction.ended" && typeof event.id === "string" && typeof payload?.sessionID === "string" && typeof payload.model?.providerID === "string" && payload.model.providerID !== CURSOR_PROVIDER_ID) {
             noteHostHistoryRewrite(opencodeGlobalCacheDir(), payload.sessionID, event.id).catch((error) => {
               trace(`host compaction: persistence failed: ${String(error)}`);
+            });
+          }
+          if (event.type === "session.compaction.ended" && typeof payload?.sessionID === "string" && payload.model?.providerID === CURSOR_PROVIDER_ID) {
+            settleSuppliedSummary(ctx, payload.sessionID).catch((error) => {
+              trace(`supplied summary: persistence failed: ${String(error)}`);
             });
           }
           if (event.type === "shell.exited" && typeof payload?.id === "string") {
