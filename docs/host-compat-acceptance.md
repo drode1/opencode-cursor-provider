@@ -61,6 +61,11 @@ state, and debug logs. Configure a compaction model from another provider.
    a late save from the retired conversation with deterministic fixtures.
 5. Make snapshot saving fail. The receipt remains pending, the next request
    reports the failure, and a later request can retry after storage recovers.
+6. With a plugin that supplies the summary of a compaction on a Cursor model
+   (`event.result`), compact between host tool steps, with that plugin listed
+   before and after this one. Confirm the next Run uses a new conversation id
+   and carries the supplied summary, and that a later automatic compaction
+   without a supplied summary still sends one `summarize_action`.
 
 These checks belong to the dedicated OpenCode 2.x entrypoint. Keep classic
 compaction and warm-continuation regressions passing in the full suite.

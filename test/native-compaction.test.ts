@@ -72,6 +72,7 @@ import { hasLostRequest, rememberLostRequest, resetLostRequestsForTests } from "
 import { recordEarlySteer, resetHostSteersForTests, serializeEarlySteers } from "../src/host-steer.js"
 import { MAX_ACTIVE_CONVERSATION_BINDINGS, peekConversationId, sessionIdToUuid } from "../src/protocol/conversation-bind.js"
 import { seedText } from "./seed-text.js"
+import { resetSuppliedSummariesForTests, suppliedSummaries } from "../src/opencode2/supplied-summary.js"
 import { markShellCompletionSeen, trackNativeShellNotice } from "../src/shell-completion.js"
 
 const ORIGIN = "https://agentn.native-compaction-test.cursor.sh"
@@ -3869,6 +3870,188 @@ describe("native compaction across OpenCode Locations", () => {
       await read({ prompt: [...prompt, assistant("Cursor answer"), user("More")], tools })
       expect(notesIn(runs.at(-1)!)).toBe(0)
     })
+  })
+})
+
+describe("a compaction whose summary another plugin supplies", () => {
+  const AGENT = "AGENT SUMMARY"
+  const RECENT = "Do the second part."
+  const checkpointCopy = (summary: string, recent = "") => user(
+    `<conversation-checkpoint>\n<summary>\n${summary}\n</summary>${recent && `\n<recent-context>\n${recent}\n</recent-context>`}\n</conversation-checkpoint>`)
+
+  afterEach(() => resetSuppliedSummariesForTests())
+
+  /** The plugin's hooks over a host history the test controls, and the events of its stream. */
+  async function host() {
+    const registration = async () => ({ dispose: async () => {} })
+    const reload = async () => {}
+    const hooks = new Map<string, (event: any) => unknown>()
+    let history: unknown[] = []
+    let compacting = false
+    const queue: unknown[] = []
+    let wake = () => {}
+    const ctx = {
+      aisdk: { hook: registration },
+      event: {
+        subscribe: ({ signal }: { signal?: AbortSignal } = {}) => (async function* () {
+          signal?.addEventListener("abort", () => wake(), { once: true })
+          while (!signal?.aborted) {
+            if (queue.length) { yield queue.shift(); continue }
+            await new Promise<void>((resolve) => { wake = resolve })
+          }
+        })(),
+      },
+      location: { directory: root },
+      integration: { transform: registration, reload, connection: {
+        // Signed in only while it compacts, so the plugin never looks up the account's models.
+        active: async () => compacting ? { type: "credential", id: "fake-account", label: "Cursor" } : undefined,
+        resolve: async () => ({ type: "key", key: "fake-token" }),
+      } },
+      provider: { transform: registration, reload, get: async () => ({ data: { settings: { agentBaseURL: ORIGIN } } }) },
+      model: { list: async () => ({ data: [
+        { id: "composer-2.5", providerID: "cursor", modelID: "composer-2.5", limit: { context: 200_000, output: 32_000 }, variants: [] },
+      ] }) },
+      session: {
+        hook: async (name: string, callback: (event: any) => unknown) => { hooks.set(name, callback); return registration() },
+        get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID, location: { directory: root } }),
+        context: async () => history,
+      },
+      tool: { transform: registration, hook: registration, reload },
+    } as unknown as PluginContext
+    setHostCacheDirOverride(root)
+    const cleanup = await plugin.setup(ctx)
+    const compactionMessage = (id: string, status: string, summary = "") => ({ id, type: "compaction", status, summary })
+    return {
+      cleanup: async () => { await cleanup?.() },
+      publish: async (event: unknown) => { queue.push(event); wake(); await Bun.sleep(20) },
+      /** One foreground compaction as OpenCode 2 runs it. `supply` is the other plugin's hook, before or after this one. */
+      async compact(id: string, options: { supply?: string; order?: "before" | "after"; fails?: boolean } = {}) {
+        const measured = { id: "assistant", type: "assistant", model: { providerID: "cursor" }, tokens: { input: 1 } }
+        history = [measured, compactionMessage(id, "running")]
+        const event: SessionCompaction = {
+          sessionID: SESSION, agent: "build", model: { id: "composer-2.5", providerID: "cursor" }, system: [],
+          messages: [{ id: "user", ...user("Hello") }, { id: "assistant", ...assistant("Cursor answer") }], tools: {},
+        }
+        const supply = () => { if (options.supply) event.result = { summary: options.supply } }
+        if (options.order !== "after") supply()
+        compacting = true
+        await hooks.get("compaction")!(event)
+        compacting = false
+        if (options.order === "after") supply()
+        history = options.fails
+          ? [measured, compactionMessage(id, "failed")]
+          : [compactionMessage(id, "completed", event.result?.summary)]
+        return event
+      },
+      /** The next ordinary step: OpenCode's context hook, then the model call. */
+      async turn(prompt: LanguageModelV3Prompt) {
+        const event = { sessionID: SESSION, agent: "build", model: { providerID: "cursor", id: "composer-2.5" }, system: [], messages: [], tools: {}, options: {} }
+        await hooks.get("context")!(event)
+        markCompactionSession(SESSION, false)
+        await read({ prompt, tools })
+        return runs.at(-1)!.request
+      },
+    }
+  }
+
+  const summarizeRuns = () => runs.filter((run) => run.request.action.summarize_action)
+
+  it.each([
+    { order: "before", announced: false, cursorRuns: 0 },
+    { order: "after", announced: true, cursorRuns: 0 },
+    // Cursor's summary is paid for but unused; the next turn still starts from the host's.
+    { order: "after", announced: false, cursorRuns: 1 },
+  ] as const)("continues from it in a new conversation ($order this plugin, announced: $announced)", async ({ order, announced, cursorRuns }) => {
+    script = (run, message) => answer(run, message)
+    const opencode = await host()
+    try {
+      expect(suppliedSummaries().providers.has("cursor")).toBe(true)
+      await opencode.turn([user("Hello")])
+      const old = runs[0]!.request.conversation_id
+      if (announced) suppliedSummaries().requests.add("msg_compact")
+      const event = await opencode.compact("msg_compact", { supply: AGENT, order })
+      expect(event.result).toEqual({ summary: AGENT })
+      expect(summarizeRuns()).toHaveLength(cursorRuns)
+
+      const next = await opencode.turn([checkpointCopy(AGENT, RECENT)])
+      expect(next.conversation_id).not.toBe(old)
+      expect(next.conversation_state?.length ?? 0).toBe(0)
+      const seed = seedText(next.action.user_message_action)
+      expect(seed).toContain(AGENT)
+      expect(seed).toContain(RECENT)
+      expect(seed).not.toContain("CURSOR SUMMARY")
+
+      // One rebuild: the new conversation then stays warm.
+      const warm = await opencode.turn([checkpointCopy(AGENT, RECENT), assistant("Cursor answer"), user("Next")])
+      expect(warm.conversation_id).toBe(next.conversation_id)
+      expect(warm.conversation_state?.length).toBeGreaterThan(0)
+    } finally {
+      await opencode.cleanup()
+    }
+  })
+
+  it("ends a held Run without sending it the tool results the summary covers", async () => {
+    script = heldFirst()
+    const opencode = await host()
+    try {
+      await opencode.turn([user("Hello")])
+      await opencode.compact("msg_compact", { supply: AGENT })
+      const next = await opencode.turn([checkpointCopy(AGENT, "[Tool result]: built once")])
+      expect(runs).toHaveLength(2)
+      expect(next.conversation_id).not.toBe(runs[0]!.request.conversation_id)
+      expect(seedText(next.action.user_message_action)).toContain("built once")
+      expect(runs[0]!.received.filter((message) => message.exec_client_message)).toHaveLength(0)
+    } finally {
+      await opencode.cleanup()
+    }
+  })
+
+  it("keeps Cursor's own summary in place when no plugin supplies one", async () => {
+    script = (run, message) => answer(run, message)
+    const opencode = await host()
+    try {
+      await opencode.turn([user("Hello")])
+      expect((await opencode.compact("msg_auto")).result).toEqual({ summary: "CURSOR SUMMARY" })
+      await opencode.publish({ id: "evt_auto", type: "session.compaction.ended", data: {
+        sessionID: SESSION, reason: "auto", model: { providerID: "cursor", id: "composer-2.5" }, text: "CURSOR SUMMARY",
+      } })
+      const next = await opencode.turn([checkpointCopy("CURSOR SUMMARY"), user("Next")])
+      expect(next.conversation_id).toBe(runs[0]!.request.conversation_id)
+      expect(Array.from(next.conversation_state)).toEqual(Array.from(checkpoint(92)))
+    } finally {
+      await opencode.cleanup()
+    }
+  })
+
+  it("keeps the conversation when the compaction fails", async () => {
+    script = (run, message) => answer(run, message)
+    const opencode = await host()
+    try {
+      await opencode.turn([user("Hello")])
+      await opencode.compact("msg_failed", { supply: AGENT, fails: true })
+      const next = await opencode.turn([user("Hello"), assistant("Cursor answer"), user("Next")])
+      expect(next.conversation_id).toBe(runs[0]!.request.conversation_id)
+      expect(next.conversation_state?.length).toBeGreaterThan(0)
+    } finally {
+      await opencode.cleanup()
+    }
+  })
+
+  it("saves the rebuild with the ended event, so a restart before the next turn keeps it", async () => {
+    script = (run, message) => answer(run, message)
+    const opencode = await host()
+    try {
+      await opencode.turn([user("Hello")])
+      await settleRunSavesForTests()
+      await opencode.compact("msg_compact", { supply: AGENT })
+      expect((await getPersistedConversation(root, SESSION))?.postCompactionRebase ?? false).toBe(false)
+      await opencode.publish({ id: "evt_compact", type: "session.compaction.ended", data: {
+        sessionID: SESSION, reason: "manual", model: { providerID: "cursor", id: "composer-2.5" }, text: AGENT,
+      } })
+      expect((await getPersistedConversation(root, SESSION))?.postCompactionRebase).toBe(true)
+    } finally {
+      await opencode.cleanup()
+    }
   })
 })
 
