@@ -2626,18 +2626,19 @@ print("SAW=" + str(found))
     const yaml = fs.readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8")
     expect(yaml).not.toContain("bash scripts/ci-enable-userns.sh")
     expect(yaml).toContain("kernel.apparmor_restrict_unprivileged_userns")
-    expect(yaml).toContain("*userns-step")
+    expect(yaml).toContain("- &userns-step")
+    expect(yaml).not.toContain("- *userns-step")
+    expect(yaml).not.toMatch(/^  coverage:\s*$/m)
     const publish = fs.readFileSync(path.join(root, ".github/workflows/publish.yml"), "utf8")
     expect(publish).not.toContain("bash scripts/ci-enable-userns.sh")
     expect(publish).toContain("kernel.apparmor_restrict_unprivileged_userns")
     expect(publish).toContain("Allow user namespaces")
   })
 
-  it("shares independent signed Ubuntu mirrors between tests and coverage and stops on update failure", () => {
+  it("uses independent signed Ubuntu mirrors and stops on update failure", () => {
     const yaml = fs.readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8")
     const body = yaml.match(/- &zsh-step\n +name: Install zsh\n +run: \|\n((?: {10}[^\n]*\n|\n)+)/)?.[1]
     expect(body).toBeDefined()
-    expect(yaml).toContain("- *zsh-step")
     const step = body!.split("\n").map(line => line.slice(10)).join("\n")
     expect(step).toContain('mirror_file="/etc/apt/apt-mirrors.txt"')
     // Substitute only the runner-owned filesystem path. Execute the workflow's

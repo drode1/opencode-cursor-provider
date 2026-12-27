@@ -63,7 +63,7 @@ Runtime, authentication, model selection, tools, transport, and session lifecycl
 An observation is not yet a finding. Promote it only after the review procedure in [docs/pr-review.md](pr-review.md) can name the contract, a reachable trigger, the causal path, and the consequence that violates that contract. A test or a documented failure policy is evidence to challenge, not a substitute for that contract. The same procedure's omission pass is separate: a defended finding list does not show that later uses of the changed state were examined. The procedure itself stays in the review skill so this rubric is not a second copy.
 
 Required CI is `Typecheck, test, build`. A failing or pending required check is not ready.
-Before declaring a PR ready, also apply the [review and coverage requirements](../CONTRIBUTING.md#review-and-coverage-requirements). Greptile comments, `caeliq-reviewer` review comments, and Codecov deficiencies all count.
+Before declaring a PR ready, also apply the [review and coverage requirements](../CONTRIBUTING.md#review-and-coverage-requirements). Greptile and `caeliq-reviewer` review comments count.
 
 Protocol fixture tests must use independent wire bytes or a public vendor definition.
 
