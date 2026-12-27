@@ -67,7 +67,8 @@ this package never imports, detects, or depends on them.
   `ask_user_question`. Documentation may explain that boundary.
 - Consume canonical OpenCode schemas, explicit host APIs, `createCursor({ cacheDir })`
   and neutral structural contracts installed before load:
-  `opencode.host.path-bridge`, `opencode.host.event-bridge`, `opencode.host.skills`
+  `opencode.host.path-bridge`, `opencode.host.event-bridge`, `opencode.host.skills`,
+  `opencode.host.supplied-summaries` (created by whichever plugin loads first)
   (all through `Symbol.for`). Their shapes must not identify the installer.
 - Advertise canonical schemas → normalize Cursor arguments → validate →
   execute/replay. Required fields must be complete before validation. Gate on

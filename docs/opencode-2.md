@@ -50,6 +50,15 @@ summary (`summarize_action`, as Cursor CLI's `/summarize`), so OpenCode skips
 its model request and its summary-template check. In-place compaction keeps the
 conversation id, and the next turn resumes Cursor's checkpoint.
 
+- **Another plugin's summary**: a plugin can set the hook's `event.result`
+  itself, for example with a summary the agent wrote. When it did so before this
+  plugin's hook, or announced the request, Cursor is not asked. When it does so
+  afterwards, OpenCode keeps its text and Cursor's summary goes unused. Either
+  way the next turn starts a new Cursor conversation from OpenCode's history:
+  that summary and the recent messages kept beside it. Plugin order therefore
+  costs at most one unused summary Run. Without such a plugin nothing changes.
+  Plugins announce through `Symbol.for("opencode.host.supplied-summaries")`
+  (`src/opencode2/supplied-summary.ts`).
 - **Mid-turn** (Cursor waits on tool results): the provider first ends that
   turn with the tool results in the hook's messages, cancels any call without
   one (saying the tool may have run) and waits for Cursor to end the turn. If

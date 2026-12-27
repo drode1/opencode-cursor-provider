@@ -56,6 +56,7 @@ import { markCompactionSession } from "./compaction-marker.js"
 import { compactionFailure, type CompactionFailure } from "./compaction-run.js"
 import { compactionModelSettings, hookPrompt, isBackgroundCompaction, modelRequestSettings, summarizeThroughModel } from "./opencode2/compaction-hook.js"
 import { awaitHostHistoryRewrite, noteHostHistoryRewrite } from "./host-history-rewrite.js"
+import { rememberCompactionAnswer, runningCompactionID, settleCompactionAnswer, suppliedSummaries } from "./opencode2/supplied-summary.js"
 import { getSessionDirectory, markSessionDirectory } from "./session-directory.js"
 import { rememberHostSkillFiles } from "./context/skills.js"
 import { errorMessage, trace } from "./debug.js"
@@ -546,8 +547,11 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
       }
     }
 
+    suppliedSummaries().providers.add(CURSOR_PROVIDER_ID)
+
     /**
-     * Cursor's own summary for an OpenCode 2 compaction (`summarize_action`).
+     * Cursor's own summary for an OpenCode 2 compaction (`summarize_action`),
+     * unless another plugin supplies one.
      * Never throws (a rejected hook is a defect in OpenCode); a declined or
      * failed call marks the request so the host's model call fails at once.
      */
@@ -567,6 +571,16 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
           // after two declines until the next compaction.
           event.options[CURSOR_COMPACTION_HOOK_OPTION] = "declined"
           return
+        }
+        await settleSuppliedSummary(ctx, event.sessionID, context)
+        const compactionID = runningCompactionID(context)
+        if (compactionID) {
+          // Until Cursor answers below, any summary the host keeps is another plugin's.
+          rememberCompactionAnswer(event.sessionID, compactionID)
+          if (event.result || suppliedSummaries().requests.has(compactionID)) {
+            trace(`compaction hook: another plugin supplies the summary sessionID=${event.sessionID}`)
+            return
+          }
         }
 
         // OpenCode's hook supplies the selection, not the constructed SDK.
@@ -611,6 +625,7 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
         // No `keepID`: Cursor summarized the whole conversation, and OpenCode
         // keeps its own verbatim tail for every other model.
         event.result = { summary }
+        if (compactionID) rememberCompactionAnswer(event.sessionID, compactionID, summary)
         trace(`compaction hook: answered sessionID=${event.sessionID} variant=${event.model.variant ?? "-"} ` +
           `chars=${summary.length}`)
       } catch (error) {
@@ -630,6 +645,7 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
         const options = markCompactionAndOptions(event, event.agent === "compaction")
         if (options) {
           options[CURSOR_HOST_AGENT_OPTION] = event.agent
+          await settleSuppliedSummary(ctx, event.sessionID)
           await awaitHostHistoryRewrite(opencodeGlobalCacheDir(), event.sessionID)
           delete options[CURSOR_SESSION_EDITS_DENIED_OPTION]
           delete options[CURSOR_SESSION_PERMISSIONS_UNAVAILABLE_OPTION]
@@ -943,6 +959,18 @@ function waitForHostSwitchReaction(
   return { reacted, cancel: waiter.cancel }
 }
 
+/** Rebuild the next turn from host history when the host kept another plugin's summary instead of Cursor's. */
+function settleSuppliedSummary(ctx: PluginContext, sessionID: string, messages?: readonly unknown[]): Promise<void> {
+  return settleCompactionAnswer(
+    sessionID,
+    async () => messages ?? await ctx.session.context?.({ sessionID }).catch(() => undefined),
+    (compactionID) => {
+      trace(`supplied summary: rebuilding from host history sessionID=${sessionID}`)
+      return noteHostHistoryRewrite(opencodeGlobalCacheDir(), sessionID, compactionID)
+    },
+  )
+}
+
 function subscribeSessionActivity(
   ctx: PluginContext,
   onEvent?: () => void,
@@ -965,6 +993,13 @@ function subscribeSessionActivity(
           && payload.model.providerID !== CURSOR_PROVIDER_ID) {
           void noteHostHistoryRewrite(opencodeGlobalCacheDir(), payload.sessionID, event.id).catch((error) => {
             trace(`host compaction: persistence failed: ${String(error)}`)
+          })
+        }
+        // The next turn settles this too. Doing it now also covers a shutdown before that turn.
+        if (event.type === "session.compaction.ended" && typeof payload?.sessionID === "string"
+          && payload.model?.providerID === CURSOR_PROVIDER_ID) {
+          void settleSuppliedSummary(ctx, payload.sessionID).catch((error) => {
+            trace(`supplied summary: persistence failed: ${String(error)}`)
           })
         }
         if (event.type === "shell.exited" && typeof payload?.id === "string") {
