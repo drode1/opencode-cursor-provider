@@ -1,5 +1,54 @@
 #### Models
 
+# Amazon Ergo
+
+* Model ID: amazon-ergo
+
+* Context window: 300k
+
+* Max context: 1M
+
+* Provider: Amazon
+
+
+#### Models
+
+# Claude Opus 5.6
+
+* Model ID: claude-opus-5-6
+
+* Context window: 300k
+
+* Max context: 1M
+
+* Provider: Anthropic
+
+
+#### Models
+
+# Claude Sonnet 5.6
+
+* Model ID: claude-sonnet-5-6
+
+* Context window: 300k
+
+* Max context: 1M
+
+* Provider: Anthropic
+
+
+#### Models
+
+# Gemini Helium
+
+* Model ID: gemini-helium
+
+* Context window: 300k
+
+* Max context: 1M
+
+* Provider: Google
+
 # Claude 4.5 Haiku
 
 * Model ID: claude-4-5-haiku

@@ -301,3 +301,11 @@ export const RETAINED_CURSOR_CONTEXTS = {
     "maxContextForMaxMode": 1000000
   }
 } as const
+
+/** Retained rows whose documented base rate covers the full max context. */
+export const RETAINED_CURSOR_LONG_CONTEXT_SAME_RATE = [
+  "claude-opus-4-6",
+  "claude-opus-4-7",
+  "claude-opus-4-7-fast",
+  "claude-sonnet-4-6",
+] as const

@@ -51,6 +51,7 @@ import { parseCursorContextLimit } from "../src/models.js"
 import {
   RETAINED_CURSOR_CONTEXTS,
   RETAINED_CURSOR_COSTS,
+  RETAINED_CURSOR_LONG_CONTEXT_SAME_RATE,
   RETAINED_PRICING_COMMIT,
 } from "./retained-cursor-pricing.js"
 
@@ -114,6 +115,7 @@ const GPT_6_IDS = Object.values(GPT_6_DISPLAY_NAMES)
  * Fast-mode-only rows and models we do not expose are omitted (see SKIP_DISPLAY_NAMES).
  */
 const DISPLAY_NAME_TO_MODEL_ID: Record<string, string> = {
+  "Amazon Ergo": "amazon-ergo",
   "Auto Cost": "default",
   "Claude 4 Sonnet": "claude-sonnet-4",
   "Claude 4 Sonnet 1M": "claude-sonnet-4",
@@ -130,8 +132,10 @@ const DISPLAY_NAME_TO_MODEL_ID: Record<string, string> = {
   "Claude Opus 4.8": "claude-opus-4-8",
   "Claude Opus 5": "claude-opus-5",
   "Claude Opus 5.5": "claude-opus-5-5",
+  "Claude Opus 5.6": "claude-opus-5-6",
   "Claude Sonnet 5": "claude-sonnet-5",
   "Claude Sonnet 5.5": "claude-sonnet-5-5",
+  "Claude Sonnet 5.6": "claude-sonnet-5-6",
   "Composer 2.5": "composer-2.5",
   "DeepSeek V4.1 Flash 1017": "deepseek-v41-flash-1017",
   "Gemini 2.5 Flash": "gemini-2.5-flash",
@@ -146,6 +150,7 @@ const DISPLAY_NAME_TO_MODEL_ID: Record<string, string> = {
   "Gemini 4 Carbon": "gemini-4-carbon",
   "Gemini 4 Hydrogen": "gemini-4-hydrogen",
   "Gemini 4 Neon": "gemini-4-neon",
+  "Gemini Helium": "gemini-helium",
   "GLM 5.2": "glm-5.2",
   // Live AvailableModels serves the 5.3 pair as glm-5p3 ids, not glm-5.3.
   "GLM 5.3": "glm-5p3",
@@ -201,6 +206,7 @@ const GEMINI_PRO_ID = "gemini-3.1-pro"
  * pages use a different order (`claude-4-sonnet`, `cursor-composer-2-5`).
  */
 const MODEL_PAGE_SLUG: Record<string, string> = {
+  "amazon-ergo": "amazon-ergo",
   "claude-fable-5": "claude-fable-5",
   "claude-fable-5-1": "claude-fable-5-1",
   "claude-fable-5-2": "claude-fable-5-2",
@@ -212,11 +218,13 @@ const MODEL_PAGE_SLUG: Record<string, string> = {
   "claude-opus-4-8": "claude-opus-4-8",
   "claude-opus-5": "claude-opus-5",
   "claude-opus-5-5": "claude-opus-5-5",
+  "claude-opus-5-6": "claude-opus-5-6",
   "claude-sonnet-4": "claude-4-sonnet",
   "claude-sonnet-4-5": "claude-4-5-sonnet",
   "claude-sonnet-4-6": "claude-4-6-sonnet",
   "claude-sonnet-5": "claude-sonnet-5",
   "claude-sonnet-5-5": "claude-sonnet-5-5",
+  "claude-sonnet-5-6": "claude-sonnet-5-6",
   "composer-2.5": "cursor-composer-2-5",
   "deepseek-v41-flash-1017": "deepseek-v4-1-flash-1017",
   "gemini-2.5-flash": "gemini-2-5-flash",
@@ -230,6 +238,7 @@ const MODEL_PAGE_SLUG: Record<string, string> = {
   "gemini-4-carbon": "gemini-4-carbon",
   "gemini-4-hydrogen": "gemini-4-hydrogen",
   "gemini-4-neon": "gemini-4-neon",
+  "gemini-helium": "gemini-helium",
   "glm-5.2": "glm-5-2",
   "glm-5p3": "glm-5-3",
   "glm-5p3-flash": "glm-5-3-flash",
@@ -731,7 +740,12 @@ function contextWindowForRow(
     .replace(/\s+\((?:fast mode|Fast)\)$/i, "")
     .replace(/\s+(?:1M|500k)$/i, "")
   // A published billing threshold can differ from the default context window.
-  const threshold = longContextThreshold(notes) ?? defaults[baseName]
+  // Retained context metadata covers rows removed from the live context table.
+  const retainedId = DISPLAY_NAME_TO_MODEL_ID[baseName]
+  const retained = retainedId
+    ? RETAINED_CURSOR_CONTEXTS[retainedId as keyof typeof RETAINED_CURSOR_CONTEXTS]
+    : undefined
+  const threshold = longContextThreshold(notes) ?? defaults[baseName] ?? retained?.maxContext
   if (!threshold) {
     throw new Error(
       `No context window for ${JSON.stringify(displayName)}. ` +
@@ -1993,19 +2007,22 @@ function anthropicFastParts(text: string, name: string): {
   write: number
   evidence: string
 } {
-  if (!/Fast mode pricing applies across the full context window/i.test(text)) {
+  if (!/(?:Fast mode pricing applies across the full context window|prices apply across the full context window)/i.test(text)) {
     throw new Error(
       `${PROVIDER_PRICING_URL.anthropic} does not say Fast mode pricing applies across the full context window`,
     )
   }
-  if (!/Prompt caching multipliers apply on top of fast mode pricing/i.test(text)) {
+  if (!/Prompt caching multipliers(?: and [^.]+)? apply on top of fast mode (?:pricing|prices)/i.test(text)) {
     throw new Error(
       `${PROVIDER_PRICING_URL.anthropic} does not say prompt caching multipliers apply on top of fast mode pricing`,
     )
   }
-  const anchor = text.search(/Fast mode pricing applies across the full context window/i)
+  const anchor = text.search(/(?:Fast mode pricing applies across the full context window|prices apply across the full context window)/i)
   const tableAt = text.indexOf("Model Input Output", anchor)
-  const tableEnd = text.indexOf("Fast mode pricing stacks", tableAt)
+  const tableEnd = ["Fast mode pricing stacks", "Availability of fast mode", "Prompt caching multipliers"]
+    .map((marker) => text.indexOf(marker, tableAt))
+    .filter((at) => at >= 0)
+    .sort((a, b) => a - b)[0] ?? -1
   if (tableAt < 0 || tableEnd < 0) {
     throw new Error(`${PROVIDER_PRICING_URL.anthropic} has no Fast mode pricing table`)
   }
@@ -2159,11 +2176,14 @@ function geminiLongRateMissing(gaps: readonly PricingGap[], pricing: PricingBuil
 function applyGeminiLongRate(pricing: PricingBuild, markdown: string): DerivedModelPrice {
   // Read only the paid Standard token rows for the model Cursor calls Gemini 3.1 Pro.
   const section = markdown.split(/^## /m).find((part) => part.startsWith("Gemini 3.1 Pro Preview "))
-  const standard = /\{% tab title="Standard" %\}([\s\S]*?)\{% \/tab %\}/.exec(section ?? "")?.[1] ?? ""
-  const rows = standard.replace(/\r\n/g, "\n").split(/^\s*---\s*$/m)
+  const standard =
+    /\{% tab title="Standard" %\}([\s\S]*?)\{% \/tab %\}/.exec(section ?? "")?.[1] ??
+    /(?:^|\n)Standard\s*\n([\s\S]*?)(?=\n(?:Batch|Flex|Priority)\s*\n)/.exec(section ?? "")?.[1] ??
+    ""
   const rateFor = (label: string) => {
-    const row = rows.find((part) => part.trimStart().startsWith(`* ${label}\n`)) ?? ""
-    const pair = /\$(\d+(?:\.\d+)?), prompts <= (\d+)k[^\n]*\n\s*\$(\d+(?:\.\d+)?), prompts > (\d+)k\b/.exec(row)
+    const start = standard.toLowerCase().indexOf(label.toLowerCase())
+    const row = start < 0 ? "" : standard.slice(start, start + 1800)
+    const pair = /\$(\d+(?:\.\d+)?)\s*,\s*prompts <= (\d+)k[^\n]*[\s\S]*?\$(\d+(?:\.\d+)?)\s*,\s*prompts > (\d+)k\b/.exec(row)
     if (!pair || pair[2] !== pair[4]) {
       throw new Error(`${PROVIDER_PRICING_URL.google} has no unambiguous Gemini 3.1 Pro Standard tier for ${label}`)
     }
@@ -2279,7 +2299,11 @@ function completePricing(
   }
   const retained = applyRetainedFallbacks(pricing.costs, contexts)
   if (catalog) {
-    assertSelectablePriced(catalog, retained.costs, { long: pricing.longCoveredByBase }, unpublished)
+    const longCoveredByBase = new Set([
+      ...pricing.longCoveredByBase,
+      ...RETAINED_CURSOR_LONG_CONTEXT_SAME_RATE,
+    ])
+    assertSelectablePriced(catalog, retained.costs, { long: longCoveredByBase }, unpublished)
   }
   const unpriced = [...unpublished].filter((id) => !Object.hasOwn(retained.costs, id)).sort()
   if (unpriced.length > 0) console.log(`No published or retained pricing for: ${unpriced.join(", ")}.`)

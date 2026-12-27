@@ -70,19 +70,27 @@ Third-party models like Claude and Gemini aren't part of the included pool. On P
 
 All prices are per million tokens:
 
+* Amazon Ergo (Amazon): input $1.1/M, cache write -, cache read $0.033/M, output $3.3/M
+
 * Claude Fable 5.2 (Anthropic): input $8/M, cache write $10/M, cache read $0.2/M, output $40/M
 
 * Claude Haiku 5.5 (Anthropic): input $0.1/M, cache write $0.125/M, cache read $0.01/M, output $0.5/M
 
 * Claude Opus 5.5 (Anthropic): input $4/M, cache write $5/M, cache read $0.2/M, output $20/M
 
+* Claude Opus 5.6 (Anthropic): input $4/M, cache write $5/M, cache read $0.2/M, output $20/M
+
 * Claude Sonnet 5.5 (Anthropic): input $2/M, cache write $2.5/M, cache read $0.1/M, output $10/M
+
+* Claude Sonnet 5.6 (Anthropic): input $2/M, cache write $2.5/M, cache read $0.1/M, output $10/M
 
 * Gemini 3.1 Pro (Google): input $2/M, cache write -, cache read $0.2/M, output $12/M
 
 * Gemini 3.8 Flash (Google): input $0.75/M, cache write -, cache read $0.075/M, output $3.75/M
 
 * Gemini 4 Argon (Google): input $4/M, cache write -, cache read $0.2/M, output $20/M
+
+* Gemini Helium (Google): input $1.5/M, cache write -, cache read $0.075/M, output $7.5/M
 
 * Gemini 4 Carbon (Google): input $4/M, cache write -, cache read $0.2/M, output $20/M
 * GPT-6 Astra (OpenAI): input $10/M, cache write $12.5/M, cache read $1/M, output $50/M

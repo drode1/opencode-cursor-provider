@@ -14,6 +14,11 @@ export const CURSOR_PRICING_SOURCE = "https://docs.grok.com/build/agents-window/
 export const CURSOR_CONTEXT_SOURCE = "https://docs.grok.com/sitemap.xml" as const
 
 export const CURSOR_MODEL_COSTS = {
+  "amazon-ergo": {
+    "input": 1.1,
+    "output": 3.3,
+    "cache_read": 0.033
+  },
   "claude-fable-5": {
     "input": 10,
     "output": 50,
@@ -116,6 +121,12 @@ export const CURSOR_MODEL_COSTS = {
     "cache_read": 0.4,
     "cache_write": 10
   },
+  "claude-opus-5-6": {
+    "input": 4,
+    "output": 20,
+    "cache_read": 0.2,
+    "cache_write": 5
+  },
   "claude-opus-5-fast": {
     "input": 10,
     "output": 50,
@@ -153,6 +164,12 @@ export const CURSOR_MODEL_COSTS = {
     "cache_write": 2.5
   },
   "claude-sonnet-5-5": {
+    "input": 2,
+    "output": 10,
+    "cache_read": 0.1,
+    "cache_write": 2.5
+  },
+  "claude-sonnet-5-6": {
     "input": 2,
     "output": 10,
     "cache_read": 0.1,
@@ -232,6 +249,11 @@ export const CURSOR_MODEL_COSTS = {
     "input": 3,
     "output": 15,
     "cache_read": 0.15
+  },
+  "gemini-helium": {
+    "input": 1.5,
+    "output": 7.5,
+    "cache_read": 0.075
   },
   "glm-5.2": {
     "input": 1.4,
@@ -811,6 +833,10 @@ export const CURSOR_UNPRICED_MODEL_REASONS = {
 } as const
 
 export const CURSOR_MODEL_CONTEXTS = {
+  "amazon-ergo": {
+    "maxContext": 300000,
+    "maxContextForMaxMode": 1000000
+  },
   "claude-fable-5": {
     "maxContext": 300000,
     "maxContextForMaxMode": 1000000
@@ -854,6 +880,10 @@ export const CURSOR_MODEL_CONTEXTS = {
     "maxContext": 300000,
     "maxContextForMaxMode": 1000000
   },
+  "claude-opus-5-6": {
+    "maxContext": 300000,
+    "maxContextForMaxMode": 1000000
+  },
   "claude-sonnet-4": {
     "maxContext": 200000,
     "maxContextForMaxMode": 1000000
@@ -872,6 +902,10 @@ export const CURSOR_MODEL_CONTEXTS = {
   },
   "claude-sonnet-5-5": {
     "maxContext": 200000,
+    "maxContextForMaxMode": 1000000
+  },
+  "claude-sonnet-5-6": {
+    "maxContext": 300000,
     "maxContextForMaxMode": 1000000
   },
   "composer-2.5": {
@@ -922,6 +956,10 @@ export const CURSOR_MODEL_CONTEXTS = {
   },
   "gemini-4-neon": {
     "maxContext": 200000,
+    "maxContextForMaxMode": 1000000
+  },
+  "gemini-helium": {
+    "maxContext": 300000,
     "maxContextForMaxMode": 1000000
   },
   "glm-5.2": {
