@@ -36,6 +36,11 @@ describe("release workflow", () => {
     expect(positions).toEqual([...positions].sort((a, b) => a - b))
   })
 
+  test("skips only the publishing job, and only for the manually published v1.0.0", () => {
+    expect(build).not.toMatch(/^\s*if:/m)
+    expect(release.match(/^\s*if:.*$/gm)).toEqual(["    if: github.ref != 'refs/tags/v1.0.0'"])
+  })
+
   test("publishes to GitHub only, with write access limited to the release job", () => {
     expect(workflow).not.toMatch(/npm publish|registry-url|registry\.npmjs|id-token|NPM_TOKEN|NODE_AUTH_TOKEN/)
     expect(build).not.toMatch(/: write|github\.token|secrets\./)

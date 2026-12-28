@@ -133,6 +133,8 @@ jobs:
   release:
     name: Publish GitHub release
     needs: build
+    # The v1.0.0 asset is a local macOS build that is published by hand.
+    if: github.ref != 'refs/tags/v1.0.0'
     runs-on: ubuntu-latest
     permissions:
       contents: write
