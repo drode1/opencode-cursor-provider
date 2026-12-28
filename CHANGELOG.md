@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- Релизы этого форка выходят только на GitHub: берите `.tgz` из [релиза](https://github.com/drode1/opencode-cursor-provider/releases). В OpenCode 1.x укажите в конфиге ссылку на него, а для OpenCode 2.x установите его в каталог и укажите путь к установленному пакету. Имя пакета `cursor-opencode-provider` не изменилось, но в реестре npm под ним лежит версия upstream без изменений форка.
+
 ### Added
 
 - The `cursor.usage` RPC sends a `retry` event before the provider waits 3 s or more to try Cursor again (High Load), so a client can show why nothing happens.

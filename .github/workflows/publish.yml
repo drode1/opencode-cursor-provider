@@ -1,24 +1,7 @@
-# Publish to npm via Trusted Publishing (OIDC) — no long-lived npm token.
+# GitHub Release with an installable package archive. Nothing is published to a
+# package registry.
 #
-# Trusted publishing authenticates each publish with a short-lived OIDC token
-# minted by GitHub Actions, so no NPM_TOKEN secret is required. Provenance
-# attestations are generated automatically (requires a public repo + public
-# package). Requires npm CLI >= 11.5.1 and Node >= 22.14.0 in CI.
-#
-# Setup (one-time, per package — trusted publishing needs the package to exist):
-#   1. First publish is done locally to create the package:
-#        npm publish            # logged in as oakimov, 2FA prompt
-#   2. Register this workflow as a trusted publisher (package now exists):
-#        npm install -g npm@^11.15.0          # npm trust needs >= 11.15.0
-#        npm trust github cursor-opencode-provider \
-#          --file publish.yml \
-#          --repository oakimov/cursor-opencode-provider \
-#          --allow-publish -y
-#      ...or do it via the website: npmjs.com → package → Settings →
-#      Trusted Publisher → GitHub Actions (owner oakimov, repo
-#      cursor-opencode-provider, workflow publish.yml, allow "npm publish").
-#
-# Publish flow (after setup) — HARD STOP for agents/humans:
+# Release flow — HARD STOP for agents/humans (the AGENTS.md release gate):
 #   - NEVER bump package.json version or push a v* tag until local
 #     `bun run generate:pricing && bun run check:pricing` both exit 0 in the
 #     same session. Map any new Cursor display names, update the coverage
@@ -28,19 +11,17 @@
 #     rename ## [Unreleased] → ## [X.Y.Z] - YYYY-MM-DD (UTC), then insert a
 #     fresh empty ## [Unreleased]. Do not tag with a stale Unreleased section.
 #   - Bump "version" in package.json, commit to main (include changelog).
-#   - Push a tag matching the version (e.g. git tag v0.1.2 && git push --tags).
-#   - This workflow runs install → refresh Cursor pricing → coverage check →
-#     typecheck → test → build → npm publish (OIDC).
+#   - Push a tag matching the version (e.g. git tag v0.1.2 && git push origin v0.1.2).
+#   - The build job runs install → refresh Cursor pricing → coverage check →
+#     typecheck → test → build → pack → install check of the archive.
+#   - Only the release job can write; it attaches that archive to the release
+#     (scripts/publish-github-release.sh). Rerunning failed jobs is safe.
 #   - Pricing is regenerated from https://docs.grok.com/build/agents-window/models-and-pricing.md
-#     in CI so the published dist/ snapshot matches current docs. The refreshed
+#     in CI so the released dist/ snapshot matches current docs. The refreshed
 #     src/pricing-data.ts is used for that release build only (not committed).
 #   - Changelog finalization is agent/human-gated (no CI enforcement here).
-#
-# If OIDC publish fails with ENEEDAUTH, check that the workflow filename
-# (publish.yml), repository (oakimov/cursor-opencode-provider), and the
-# package.json "repository.url" all match what's registered on npm.
 
-name: Publish
+name: Release
 
 on:
   push:
@@ -48,29 +29,40 @@ on:
       - 'v*'
 
 permissions:
-  id-token: write   # required for OIDC trusted publishing
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  publish:
-    name: Publish to npm
+  build:
+    name: Verify and pack
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
 
-      - name: Setup Node + npm registry
+      - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        # Node 24 bundles npm 11.x — trusted publishing (OIDC) needs npm >= 11.5.1.
-        # Node 22 bundles npm 10.x, which predates trusted publishing.
         with:
           node-version: '24'
-          registry-url: https://registry.npmjs.org
           package-manager-cache: false   # never cache in release builds
+
+      - name: Check tag matches package version
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Тег $GITHUB_REF_NAME не совпадает с версией $version в package.json." >&2
+            exit 1
+          fi
 
       - name: Install
         run: bun install --frozen-lockfile
@@ -81,7 +73,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y zsh
 
       # Refresh bundled token rates from Cursor docs before validating/building
-      # so npm releases do not ship a stale pricing-data.ts snapshot.
+      # so releases do not ship a stale pricing-data.ts snapshot.
       - name: Refresh Cursor pricing
         run: bun run generate:pricing
 
@@ -124,5 +116,41 @@ jobs:
       - name: Build
         run: bun run build
 
-      - name: Publish
-        run: npm publish
+      - name: Pack and verify the release archive
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/release"
+          node scripts/verify-release-archive.mjs "$RUNNER_TEMP"/release/*.tgz "$GITHUB_REF_NAME"
+
+      - name: Upload the verified archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-archive
+          path: ${{ runner.temp }}/release/*.tgz
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the verified archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-archive
+          path: ${{ runner.temp }}/release
+
+      - name: Create the release and attach the archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/publish-github-release.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP"/release/*.tgz

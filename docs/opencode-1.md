@@ -5,40 +5,26 @@ Classic OpenCode and the 1.18 Effect/Promise **v2** plugin API. For OpenCode 2.x
 This guide follows the development checkout. Check [Unreleased](../CHANGELOG.md#unreleased)
 for fixes that require a rebuilt local install until the next release.
 
-## From npm
+## From a GitHub release
 
-OpenCode installs npm plugins with Bun at startup (cached under `~/.cache/opencode/node_modules/`):
+This fork is released as a `.tgz` asset on [GitHub Releases](https://github.com/drode1/opencode-cursor-provider/releases), not through the npm registry. OpenCode installs the configured URL at startup:
 
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["cursor-opencode-provider"],
-  "provider": {
-    "cursor": {
-      "npm": "cursor-opencode-provider",
-      "name": "Cursor",
-      "models": {}
-    }
-  }
+  "plugin": ["https://github.com/drode1/opencode-cursor-provider/releases/download/v1.0.0/cursor-opencode-provider-1.0.0.tgz"]
 }
 ```
 
-Pin a version if you want: `"cursor-opencode-provider@0.10.0"`.
+To upgrade, change the URL to the new release.
 
-You can also install it yourself first:
-
-```bash
-npm install cursor-opencode-provider
-# or: bun add cursor-opencode-provider
-```
-
-If the `cursor` provider block is omitted, the classic plugin auto-registers it on startup (as **Cursor Integration**) using this package's entry. Model entries come from the local cache, which is filled after auth and again on startup when the cache is empty but credentials remain.
+Leave out the `provider.cursor` block: the classic plugin registers it on startup (as **Cursor Integration**) using the installed package's own entry. A leftover `"npm": "cursor-opencode-provider"` there installs the upstream package from the npm registry instead. Model entries come from the local cache, which is filled after auth and again on startup when the cache is empty but credentials remain.
 
 ## From a local clone
 
 ```bash
-git clone https://github.com/oakimov/cursor-opencode-provider.git
-cd cursor-opencode-provider
+git clone git@github.com:drode1/opencode-cursor-provider.git
+cd opencode-cursor-provider
 bun install
 bun run build
 ```

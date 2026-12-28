@@ -54,26 +54,37 @@ Host guides: [OpenCode clones](https://github.com/oakimov/opencode-plugin-compat
 
 Do not load the 1.x and 2.x entrypoints in the same host.
 
+This fork of [oakimov/cursor-opencode-provider](https://github.com/oakimov/cursor-opencode-provider) is released only as a `.tgz` asset on [GitHub Releases](https://github.com/drode1/opencode-cursor-provider/releases); it is not published to the npm registry. OpenCode 1.x takes the asset URL; OpenCode 2.x needs a local install.
+
 OpenCode 1.x (`~/.config/opencode/opencode.json`):
 
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["cursor-opencode-provider"]
+  "plugin": ["https://github.com/drode1/opencode-cursor-provider/releases/download/v1.0.0/cursor-opencode-provider-1.0.0.tgz"]
 }
 ```
 
-OpenCode 2.x (prefer a dedicated `OPENCODE_CONFIG_DIR`):
+OpenCode 2.x (prefer a dedicated `OPENCODE_CONFIG_DIR`) does not load a tarball URL. Install the asset into a directory and configure the absolute path of the installed package:
+
+```bash
+mkdir -p ~/.local/share/cursor-opencode-provider
+cd ~/.local/share/cursor-opencode-provider
+npm install --omit=peer https://github.com/drode1/opencode-cursor-provider/releases/download/v1.0.0/cursor-opencode-provider-1.0.0.tgz
+```
+
+```json
+{
+  "plugins": ["/Users/you/.local/share/cursor-opencode-provider/node_modules/cursor-opencode-provider"]
+}
+```
+
+The package name stays `cursor-opencode-provider`, and that name in the npm registry is the upstream release, without this fork's changes. To run upstream instead:
 
 ```json
 {
   "plugins": ["cursor-opencode-provider@latest"]
 }
-```
-
-```bash
-npm install cursor-opencode-provider   # or: bun add cursor-opencode-provider
-# pin if desired: cursor-opencode-provider@0.10.0
 ```
 
 From source: `git clone … && bun install && bun run build`. Local clones, `plugin/v2`, and leftover `providers.cursor` cleanup are in the host guides.
