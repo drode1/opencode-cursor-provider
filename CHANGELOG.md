@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-28
+
 ### Breaking Changes
 
 - Релизы этого форка выходят только на GitHub: берите `.tgz` из [релиза](https://github.com/drode1/opencode-cursor-provider/releases). В OpenCode 1.x укажите в конфиге ссылку на него, а для OpenCode 2.x установите его в каталог и укажите путь к установленному пакету. Имя пакета `cursor-opencode-provider` не изменилось, но в реестре npm под ним лежит версия upstream без изменений форка.
