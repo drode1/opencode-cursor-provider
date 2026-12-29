@@ -197,7 +197,7 @@ This fork is released as a `.tgz` asset on [GitHub Releases](https://github.com/
 ```bash
 mkdir -p ~/.local/share/cursor-opencode-provider
 cd ~/.local/share/cursor-opencode-provider
-npm install --omit=peer https://github.com/drode1/opencode-cursor-provider/releases/download/v0.10.100/cursor-opencode-provider-0.10.100.tgz
+npm install --omit=peer https://github.com/drode1/opencode-cursor-provider/releases/download/v0.11.100/cursor-opencode-provider-0.11.100.tgz
 ```
 
 ```json

@@ -62,7 +62,7 @@ OpenCode 1.x (`~/.config/opencode/opencode.json`):
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["https://github.com/drode1/opencode-cursor-provider/releases/download/v0.10.100/cursor-opencode-provider-0.10.100.tgz"]
+  "plugin": ["https://github.com/drode1/opencode-cursor-provider/releases/download/v0.11.100/cursor-opencode-provider-0.11.100.tgz"]
 }
 ```
 
@@ -71,7 +71,7 @@ OpenCode 2.x (prefer a dedicated `OPENCODE_CONFIG_DIR`) does not load a tarball 
 ```bash
 mkdir -p ~/.local/share/cursor-opencode-provider
 cd ~/.local/share/cursor-opencode-provider
-npm install --omit=peer https://github.com/drode1/opencode-cursor-provider/releases/download/v0.10.100/cursor-opencode-provider-0.10.100.tgz
+npm install --omit=peer https://github.com/drode1/opencode-cursor-provider/releases/download/v0.11.100/cursor-opencode-provider-0.11.100.tgz
 ```
 
 ```json
