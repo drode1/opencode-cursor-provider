@@ -10,7 +10,7 @@ setDefaultTimeout(60_000)
 
 const root = path.resolve(import.meta.dir, "..")
 const workflow = fs.readFileSync(path.join(root, ".github/workflows/publish.yml"), "utf8")
-const [build, release] = workflow.split(/^  release:$/m)
+const [version, build, release] = workflow.split(/^  (?:build|release):$/m)
 
 // npm and Node would otherwise leave a compile cache in the run's TMPDIR.
 const env = { ...process.env, NODE_DISABLE_COMPILE_CACHE: "1" }
@@ -27,24 +27,37 @@ function withTemp<T>(run: (directory: string) => T): T {
 describe("release workflow", () => {
   test("keeps every release check, in order, before packing", () => {
     const commands = [
-      '!= "v$version"', "run: bun install --frozen-lockfile", "run: bun run generate:pricing",
+      "run: bun install --frozen-lockfile", "run: bun run generate:pricing",
       "run: bun run check:pricing", "run: bun run typecheck", "name: Allow user namespaces", "run: bun test",
-      "run: bun run build", "npm pack --", "node scripts/verify-release-archive.mjs", "actions/upload-artifact@",
+      "run: bun run build", "npm pack --", "node scripts/verify-release-archive.mjs",
+      "bun scripts/prepare-git-package.mjs", "actions/upload-artifact@",
     ]
     const positions = commands.map(command => build.indexOf(command))
     expect(positions).not.toContain(-1)
     expect(positions).toEqual([...positions].sort((a, b) => a - b))
   })
 
-  test("skips only the publishing job, and only for the manually published v1.0.0", () => {
-    expect(build).not.toMatch(/^\s*if:/m)
-    expect(release.match(/^\s*if:.*$/gm)).toEqual(["    if: github.ref != 'refs/tags/v1.0.0'"])
+  test("builds a new version or a manual trial, and publishes only from main", () => {
+    expect(version).toContain("    branches: [main]\n    paths: [package.json]\n")
+    expect(version).not.toMatch(/^\s*(?:if|tags):/m)
+    expect(build.match(/^\s*if:.*$/gm)).toEqual([
+      "    if: github.event_name == 'workflow_dispatch' || needs.version.outputs.exists == 'false'",
+    ])
+    expect(release.match(/^\s*if:.*$/gm)).toEqual([
+      "    if: github.event_name == 'push' && github.ref == 'refs/heads/main'",
+    ])
+  })
+
+  test("tags the built package before creating the release", () => {
+    expect(release).toContain('git push origin "refs/tags/$TAG"')
+    expect(release.indexOf("git push origin")).toBeLessThan(release.indexOf("publish-github-release.sh"))
   })
 
   test("publishes to GitHub only, with write access limited to the release job", () => {
     expect(workflow).not.toMatch(/npm publish|registry-url|registry\.npmjs|id-token|NPM_TOKEN|NODE_AUTH_TOKEN/)
+    expect(version).not.toMatch(/: write|secrets\./)
     expect(build).not.toMatch(/: write|github\.token|secrets\./)
-    expect(release).toContain("needs: build")
+    expect(release).toContain("needs: [version, build]")
     expect(release).toContain("contents: write")
     expect(release).not.toMatch(/bun |npm /)
   })
