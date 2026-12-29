@@ -12,7 +12,7 @@ This fork is released as a `.tgz` asset on [GitHub Releases](https://github.com/
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["https://github.com/drode1/opencode-cursor-provider/releases/download/v1.0.0/cursor-opencode-provider-1.0.0.tgz"]
+  "plugin": ["https://github.com/drode1/opencode-cursor-provider/releases/download/v0.10.100/cursor-opencode-provider-0.10.100.tgz"]
 }
 ```
 

@@ -11,7 +11,11 @@
 #     rename ## [Unreleased] → ## [X.Y.Z] - YYYY-MM-DD (UTC), then insert a
 #     fresh empty ## [Unreleased]. Do not tag with a stale Unreleased section.
 #   - Bump "version" in package.json, commit to main (include changelog).
-#   - Push a tag matching the version (e.g. git tag v0.1.2 && git push origin v0.1.2).
+#   - Do not push the tag by hand: a push to main with a new version builds the
+#     package and creates tag vX.Y.Z on the built files, because OpenCode does
+#     not build Git plugins. A manual run builds without publishing.
+#   - Fork versions: upstream X.Y.Z becomes X.Y.(Z*100+100) and counts up from
+#     there (0.11.0 -> 0.11.100, 0.11.101). Never push upstream v* tags here.
 #   - The build job runs install → refresh Cursor pricing → coverage check →
 #     typecheck → test → build → pack → install check of the archive.
 #   - Only the release job can write; it attaches that archive to the release
@@ -25,8 +29,9 @@ name: Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [main]
+    paths: [package.json]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -36,9 +41,36 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  version:
+    name: Read version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      exists: ${{ steps.version.outputs.exists }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Look up the tag
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v$(node -p "require('./package.json').version")"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[1-9][0-9]{2,}$ ]] || { echo "Недопустимая версия форка: $tag" >&2; exit 1; }
+          exists="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq "any(.[]; .ref == \"refs/tags/$tag\")")"
+          { echo "tag=$tag"; echo "exists=$exists"; } | tee -a "$GITHUB_OUTPUT"
+
   build:
     name: Verify and pack
+    needs: version
+    if: github.event_name == 'workflow_dispatch' || needs.version.outputs.exists == 'false'
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
 
     steps:
       - name: Checkout
@@ -54,15 +86,6 @@ jobs:
         with:
           node-version: '26'
           package-manager-cache: false   # never cache in release builds
-
-      - name: Check tag matches package version
-        run: |
-          set -euo pipefail
-          version="$(node -p "require('./package.json').version")"
-          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo "Тег $GITHUB_REF_NAME не совпадает с версией $version в package.json." >&2
-            exit 1
-          fi
 
       - name: Install
         run: bun install --frozen-lockfile
@@ -121,20 +144,21 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/release"
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/release"
-          node scripts/verify-release-archive.mjs "$RUNNER_TEMP"/release/*.tgz "$GITHUB_REF_NAME"
+          node scripts/verify-release-archive.mjs "$RUNNER_TEMP"/release/*.tgz "$TAG"
+          bun scripts/prepare-git-package.mjs "$RUNNER_TEMP"/release/*.tgz "$RUNNER_TEMP/git-package"
+          tar -czf "$RUNNER_TEMP/release/git-package.tar.gz" -C "$RUNNER_TEMP/git-package" .
 
       - name: Upload the verified archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-archive
-          path: ${{ runner.temp }}/release/*.tgz
+          path: ${{ runner.temp }}/release/
           if-no-files-found: error
 
   release:
     name: Publish GitHub release
-    needs: build
-    # The v1.0.0 asset is a local macOS build that is published by hand.
-    if: github.ref != 'refs/tags/v1.0.0'
+    needs: [version, build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -143,7 +167,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
+          persist-credentials: true
 
       - name: Download the verified archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -151,8 +175,26 @@ jobs:
           name: release-archive
           path: ${{ runner.temp }}/release
 
+      - name: Tag the built package
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # A rerun keeps the tag that the first attempt pushed.
+          if git ls-remote --exit-code origin "refs/tags/$TAG" >/dev/null; then exit 0; fi
+          mkdir "$RUNNER_TEMP/tree"
+          tar -xzf "$RUNNER_TEMP/release/git-package.tar.gz" -C "$RUNNER_TEMP/tree"
+          export GIT_INDEX_FILE="$RUNNER_TEMP/index"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C "$RUNNER_TEMP/tree" --git-dir="$PWD/.git" --work-tree="$RUNNER_TEMP/tree" add --all --force .
+          commit="$(git commit-tree "$(git write-tree)" -m "Собранный пакет $TAG" -m "Исходный коммит: $GITHUB_SHA")"
+          git tag -a "$TAG" "$commit" -m "Релиз $TAG"
+          git push origin "refs/tags/$TAG"
+
       - name: Create the release and attach the archive
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: bash scripts/publish-github-release.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP"/release/*.tgz
+          TAG: ${{ needs.version.outputs.tag }}
+        run: bash scripts/publish-github-release.sh "$TAG" "$RUNNER_TEMP"/release/*.tgz

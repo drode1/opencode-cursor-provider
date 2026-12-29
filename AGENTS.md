@@ -469,7 +469,9 @@ steps 1–5 below succeed in this turn.** CI or a previous run cannot replace th
 5. Finalize `CHANGELOG.md`: cover every user-facing change since the release,
    rename Unreleased to `[X.Y.Z] - YYYY-MM-DD` using the UTC release date, and
    insert a fresh empty Unreleased section.
-6. Only then bump the version, commit with the finalized changelog, tag and push.
+6. Only then bump the version, commit with the finalized changelog and push to
+   `main`. `publish.yml` builds the package and creates the tag; never push it by
+   hand. Fork versions: upstream `X.Y.Z` becomes `X.Y.(Z*100+100)` and counts up.
 
 A request only to bump/tag/publish still requires steps 1–5 first; report their
 results before touching the version. The failed-release rationale belongs in

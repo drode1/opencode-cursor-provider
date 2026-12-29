@@ -153,6 +153,18 @@ Name-resolution and routing outages wait inside the provider under the
 even before a Run opens or while its replacement cannot connect. Another
 session's Stop does not cancel this turn.
 
+## From Git
+
+OpenCode installs the built package from the newest `v*` tag of this fork and checks for updates at startup and every 24 hours:
+
+```json
+{
+  "plugins": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#semver:*"]
+}
+```
+
+Fork versions follow upstream: `0.11.0` becomes `0.11.100`, then `0.11.101`.
+
 ## From a GitHub release
 
 This fork is released as a `.tgz` asset on [GitHub Releases](https://github.com/drode1/opencode-cursor-provider/releases), not through the npm registry. OpenCode 2.x (checked on 2.6.7) does not load a tarball URL under `plugins`, so install the asset into a directory:
@@ -160,7 +172,7 @@ This fork is released as a `.tgz` asset on [GitHub Releases](https://github.com/
 ```bash
 mkdir -p ~/.local/share/cursor-opencode-provider
 cd ~/.local/share/cursor-opencode-provider
-npm install --omit=peer https://github.com/drode1/opencode-cursor-provider/releases/download/v1.0.0/cursor-opencode-provider-1.0.0.tgz
+npm install --omit=peer https://github.com/drode1/opencode-cursor-provider/releases/download/v0.10.100/cursor-opencode-provider-0.10.100.tgz
 ```
 
 ```json
