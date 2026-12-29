@@ -1,0 +1,103 @@
+{
+  "name": "cursor-opencode-provider",
+  "version": "0.11.100",
+  "description": "Use Cursor subscription models from OpenCode via Cursor's Connect-RPC agent protocol",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "author": "oakimov",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/drode1/opencode-cursor-provider.git"
+  },
+  "bugs": {
+    "url": "https://github.com/drode1/opencode-cursor-provider/issues"
+  },
+  "homepage": "https://github.com/drode1/opencode-cursor-provider#readme",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "cursor",
+    "ai-sdk",
+    "provider",
+    "plugin"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./plugin": {
+      "types": "./dist/plugin.d.ts",
+      "import": "./dist/plugin.js"
+    },
+    "./plugin/v2": {
+      "types": "./dist/plugin-v2.d.ts",
+      "import": "./dist/plugin-v2.js"
+    },
+    "./plugin/opencode2": {
+      "types": "./dist/plugin-opencode2.d.ts",
+      "import": "./dist/plugin-opencode2.js"
+    },
+    "./server": {
+      "types": "./dist/plugin-opencode2.d.ts",
+      "import": "./dist/plugin-opencode2.js"
+    },
+    "./errors": {
+      "types": "./dist/errors.d.ts",
+      "import": "./dist/errors.js"
+    },
+    "./models": {
+      "types": "./dist/models.d.ts",
+      "import": "./dist/models.js"
+    },
+    "./pricing": {
+      "types": "./dist/pricing.d.ts",
+      "import": "./dist/pricing.js"
+    },
+    "./auth": {
+      "types": "./dist/auth.d.ts",
+      "import": "./dist/auth.js"
+    },
+    "./image-save": {
+      "types": "./dist/image-save.d.ts",
+      "import": "./dist/image-save.js"
+    },
+    "./tui": {
+      "types": "./dist/tui/index.d.ts",
+      "import": "./dist/tui/index.js"
+    },
+    "./rpc": {
+      "types": "./dist/opencode2/usage-rpc.d.ts",
+      "import": "./dist/opencode2/usage-rpc.js"
+    },
+    "./gui-experimental": "./dist/gui-experimental/plugin.toml"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "DISCLAIMER.md",
+    "SECURITY.md",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "dependencies": {
+    "@ai-sdk/provider": "3.0.15",
+    "protobufjs": "^7.6.6"
+  },
+  "peerDependencies": {
+    "@opencode-ai/plugin": "^1.17.13"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.1",
+    "effect": "4.0.0-beta.107",
+    "zod": "^4.6.6"
+  },
+  "peerDependenciesMeta": {
+    "@opencode-ai/plugin": {
+      "optional": true
+    }
+  }
+}
