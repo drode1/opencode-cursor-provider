@@ -6,6 +6,7 @@ import http2 from "node:http2"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
+import { directoryLinkType } from "./platform.js"
 import { pathToFileURL } from "node:url"
 import { APICallError, type LanguageModelV3, type LanguageModelV3CallOptions, type LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import { createCursor } from "../src/index.js"
@@ -17,12 +18,16 @@ import { setHostCacheDirOverride } from "../src/context/paths.js"
 import { sessionManager } from "../src/session.js"
 import { resetTurnStateForTests, restorePersistedHostNotes, settleRunSavesForTests } from "../src/language-model.js"
 import { encodePersistedHostNotes } from "../src/protocol/host-notes.js"
-import { resetConversationBindingsForTests } from "../src/protocol/conversation-bind.js"
+import { peekConversationId, resetConversationBindingsForTests } from "../src/protocol/conversation-bind.js"
 import { resetCheckpointsForTests } from "../src/protocol/checkpoint.js"
 import { resetConversationPersistenceForTests } from "../src/protocol/conversation-persistence.js"
 import { notifyHostInterrupt } from "../src/host-interrupt.js"
-import { CURSOR_COMPACTION_OPTION } from "../src/shared.js"
+import { CURSOR_COMPACTION_OPTION, CURSOR_INTERRUPTED_CALLS_OPTION, CURSOR_SESSION_GENERATE_OPTION } from "../src/shared.js"
+import { encodeJsonAsValue, readAllFields } from "../src/protocol/struct.js"
+import { TOOL_RESULT_STATUS_KEY } from "../src/opencode2/tool-results.js"
 import { seedText } from "./seed-text.js"
+import { withTempHostCache } from "./host-cache.js"
+import { hostReader } from "./host-reader.js"
 import { setMinSummaryCharsForTests } from "../src/compaction-run.js"
 
 const ORIGIN = "https://agentn.run-error-test.cursor.sh"
@@ -37,7 +42,7 @@ let server: http2.Http2Server
 let client: http2.ClientHttp2Session
 let trailer: Record<string, unknown> = {}
 let runs = 0
-let partialOutput = false
+let partialOutput: boolean | Buffer = false
 let bareEof = false
 let scripted: ((stream: http2.ServerHttp2Stream, message: Record<string, unknown>) => void) | undefined
 const savedProxy: Record<string, string | undefined> = {}
@@ -47,6 +52,23 @@ function frame(payload: Uint8Array, flags = 0): Buffer {
   header[0] = flags
   header.writeUInt32BE(payload.length, 1)
   return Buffer.concat([header, Buffer.from(payload)])
+}
+
+/** `mcp_args.args` map entries, as raw protobuf bytes. */
+function mcpArgs(args: Record<string, unknown>): Uint8Array[] {
+  const struct = readAllFields(encodeJsonAsValue(args)).find((field) => field.fn === 5)!.bytes!
+  return readAllFields(struct).map((field) => field.bytes!)
+}
+
+/**
+ * A text delta as Cursor sends it since 2026-12-22 (#330), in independent bytes: AgentServerMessage #1 →
+ * InteractionUpdate text_delta #1 {text #1, message id #3} beside message_started_at_ms #25. The schema has no #3.
+ */
+function textDeltaWithId(text: string, ids = 1): Buffer {
+  const field = (fn: number, body: Uint8Array) => Buffer.from([fn << 3 | 2, body.length, ...body])
+  const id = field(3, Buffer.from("7f1c1d0e-5a52-4c39-9d0b-0c6f1f3f2a11"))
+  const delta = Buffer.concat([field(1, Buffer.from(text)), ...Array<Buffer>(ids).fill(id)])
+  return frame(field(1, Buffer.concat([field(1, delta), Buffer.from([0xc8, 0x01, 0x05])])))
 }
 
 beforeAll(async () => {
@@ -72,9 +94,9 @@ beforeAll(async () => {
         if (!message.run_request) continue
         runs++
         if (partialOutput) {
-          stream.write(frame(encodeMessage("AgentServerMessage", {
+          stream.write(partialOutput === true ? frame(encodeMessage("AgentServerMessage", {
             interaction_update: { thinking_delta: { text: "Already delivered" } },
-          })))
+          })) : partialOutput)
         }
         if (!bareEof) stream.write(frame(Buffer.from(JSON.stringify(trailer)), 2))
         stream.end()
@@ -118,7 +140,7 @@ afterEach(() => {
   scripted = undefined
 })
 
-async function streamError(sessionKey: string): Promise<unknown> {
+async function streamError(sessionKey: string, tools?: LanguageModelV3CallOptions["tools"]): Promise<unknown> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-run-error-"))
   cacheHttp2SessionForTests(ORIGIN, client)
   try {
@@ -129,9 +151,10 @@ async function streamError(sessionKey: string): Promise<unknown> {
       .languageModel("composer-2.5")
     const { stream } = await model.doStream({
       prompt: [{ role: "user", content: [{ type: "text", text: "Hello" }] }],
+      ...(tools ? { tools } : {}),
       headers: { "x-opencode-session-id": sessionKey },
     } as LanguageModelV3CallOptions)
-    const reader = stream.getReader()
+    const reader = hostReader(stream)
     for (;;) {
       const { done } = await reader.read()
       if (done) return undefined
@@ -147,7 +170,7 @@ describe("checkpoint eligibility across host results", () => {
   const readParts = async (model: LanguageModelV3, options: LanguageModelV3CallOptions) => {
     const parts: LanguageModelV3StreamPart[] = []
     const { stream } = await model.doStream(options)
-    const reader = stream.getReader()
+    const reader = hostReader(stream)
     for (;;) {
       const { done, value } = await reader.read()
       if (done) return parts
@@ -420,12 +443,16 @@ describe("checkpoint eligibility across host results", () => {
     "followup-before-result", "new-output", "final-error", "cursor-run-call", "unannounced-completion", "oversized",
     "malformed-completion", "repeated-completion-id",
     "inline-catalog", "spilled-catalog", "unfinished-catalog", "unacknowledged-checkpoint",
+    "post-result-abort", "malformed-abort", "text-then-abort", "repeated-id-then-abort",
     "terminal-poll", "terminal-poll-after-result",
     "missing-read", "missing-read-after-result", "refused-read", "new-file-edit",
     "soft-denied-background", "soft-denied-background-after-result", "soft-denied-fetch",
     "await-sleep", "await-timed-out", "await-named-poll", "await-finished", "await-woken", "await-short-sleep",
     "await-mismatched-task", "await-mismatched-duration",
-    "web-fetch", "summarized",
+    "web-fetch", "summarized", "text-message-id", "text-repeated-message-id",
+    "spill-write", "spill-write-failed", "spill-write-after-result", "spill-write-cut", "spill-write-then-poll",
+    "spill-read", "spill-mcp-read", "spill-read-after-result",
+    "spill-write-cursor-call", "spill-write-cursor-call-completed",
   ] as const) {
     it(`recovers a post-result drop only from represented completed work (${scenario})`, async () => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-result-history-"))
@@ -434,12 +461,20 @@ describe("checkpoint eligibility across host results", () => {
       const delivered: number[] = []
       // Cursor announces each host call before its exec and closes it after the result.
       const lifecycle = scenario === "announced" || scenario === "announced-shell" || scenario === "cursor-run-call"
+        || scenario === "text-message-id" || scenario === "text-repeated-message-id"
         || scenario === "unannounced-completion" || scenario === "oversized"
         || scenario === "malformed-completion" || scenario === "repeated-completion-id"
+      const withAbortText = scenario === "text-then-abort" || scenario === "repeated-id-then-abort"
+      const postResultAbort = scenario === "post-result-abort" || withAbortText
       const shellVariant = scenario === "announced-shell" ? "shell_args" : "shell_stream_args"
       const newFileEdit = scenario === "new-file-edit"
-      const fileReads = newFileEdit || scenario === "missing-read" || scenario === "missing-read-after-result"
+      const fileReads = newFileEdit || scenario === "spill-mcp-read" || scenario === "missing-read" || scenario === "missing-read-after-result"
       const softDenied: number[] = []
+      const spilled: Array<"success" | "error" | "read"> = []
+      const spillFile = () => {
+        const env = sessionManager.findOpenByOpenCodeSessionId(`ses_result_history_${scenario}`)!.requestContext.env as { project_folder: string }
+        return path.join(env.project_folder, "agent-tools", "12345678-1234-1234-1234-123456789abc.txt")
+      }
       scripted = (stream, message) => {
         const send = (value: Record<string, unknown>) => stream.write(frame(encodeMessage("AgentServerMessage", value)))
         const shell = (callId: string, command: string) => ({ shell_tool_call: { args: { command, tool_call_id: callId } } })
@@ -463,6 +498,10 @@ describe("checkpoint eligibility across host results", () => {
         const completed = (callId: string, command: string) => {
           if (lifecycle) send({ interaction_update: { tool_call_completed: { call_id: callId, tool_call: shell(callId, command) } } })
         }
+        // Cursor stores a large output it already holds in its own agent-tools file.
+        const spillWrite = (callId: string, content = "large output\n") =>
+          send({ exec_server_message: { id: 80, write_args: { path: spillFile(), file_text: content, tool_call_id: callId } } })
+        const spillRead = (id: number) => send({ exec_server_message: { id, read_args: { path: spillFile(), tool_call_id: `read-${id}` } } })
         if (message.run_request) {
           requests.push(message.run_request as RunRequest)
           if (requests.length > (scenario === "followup-before-result" ? 2 : 1)) {
@@ -476,6 +515,8 @@ describe("checkpoint eligibility across host results", () => {
             send({ interaction_update: { turn_ended: {} } })
             return
           }
+          // A valid post-result abort must preserve the earlier text delta's replay verdict.
+          if (withAbortText) stream.write(textDeltaWithId("Checking both.", scenario === "text-then-abort" ? 1 : 2))
           if (scenario === "unknown") stream.write(frame(Uint8Array.of(0xa2, 0x06, 0))) // unknown field 100
           if (scenario === "unrepresented-exec") send({ exec_server_message: { id: 90, list_mcp_resources_exec_args: {} } })
           if (scenario === "duplicate-exec") send({ exec_server_message: { id: 1, list_mcp_resources_exec_args: {} } })
@@ -492,10 +533,22 @@ describe("checkpoint eligibility across host results", () => {
               } } },
             } } } })
           }
+          // Text in an earlier step reached the host, so its history holds it.
+          if (scenario === "text-message-id") stream.write(textDeltaWithId("Checking first."))
+          if (scenario === "text-repeated-message-id") stream.write(textDeltaWithId("Checking first.", 2))
           started("first", "echo first")
           send({ exec_server_message: { id: 1, [shellVariant]: { command: "echo first", tool_call_id: "first" } } })
         } else if (message.exec_client_message) {
           const id = (message.exec_client_message as { id: number }).id
+          if (id >= 80) {
+            const { write_result: write } = message.exec_client_message as { write_result?: { success?: unknown } }
+            spilled.push(!write ? "read" : write.success ? "success" : "error")
+            if (scenario === "spill-write-then-poll" && write) {
+              send({ exec_server_message: { id: 82, read_args: { path: path.join(path.dirname(spillFile()), "..", "terminals", "7.txt") } } })
+            }
+            if (scenario === "spill-write-after-result" || scenario === "spill-write-then-poll") stream.end()
+            return
+          }
           const reply = message.exec_client_message as { force_background_shell_result?: unknown; fetch_result?: unknown }
           if (reply.force_background_shell_result || reply.fetch_result) softDenied.push(id)
           // A result is complete with its exit; a large stdout arrives first.
@@ -503,6 +556,15 @@ describe("checkpoint eligibility across host results", () => {
           if ((!hostReply.shell_stream?.exit && !hostReply.shell_result && !hostReply.write_result) || delivered.includes(id)) return
           delivered.push(id)
           if (id === 1) {
+            // Live mid-Run abort after a delivered result (#286): 5:2{1:2{1:0}} for exec 1,
+            // and 5:2{1:2} (empty abort body, id=0) as a zero-id wire form.
+            if (postResultAbort) {
+              stream.write(frame(Uint8Array.of(0x2a, 0x04, 0x0a, 0x02, 0x08, 0x01)))
+              stream.write(frame(Uint8Array.of(0x2a, 0x02, 0x0a, 0x00)))
+            }
+            if (scenario === "malformed-abort") {
+              stream.write(frame(Uint8Array.of(0x2a, 0x06, 0x0a, 0x04, 0x08, 0x01, 0x10, 0x00)))
+            }
             completed("first", "echo first")
             // AwaitShell: Cursor polls the terminal record of a background shell; the provider answers each read.
             if (scenario === "terminal-poll") {
@@ -522,6 +584,23 @@ describe("checkpoint eligibility across host results", () => {
             // The refusal of a request about a call already sent ran nothing and told the model nothing.
             // A refused model call (`soft-denied-fetch`) showed the model text history lacks.
             if (scenario === "soft-denied-background") unsupportedExec(70, 30, "first")
+            if (scenario === "spill-write" || scenario === "spill-read" || scenario === "spill-mcp-read") spillWrite("first")
+            if (scenario === "spill-write-failed") spillWrite("first", "binary\0output")
+            // The model read the spilled bytes, and history does not hold them.
+            if (scenario === "spill-read") spillRead(81)
+            if (scenario === "spill-mcp-read") {
+              send({ exec_server_message: { id: 81, mcp_args: { name: "opencode-read", tool_name: "read", provider_identifier: "opencode",
+                args: mcpArgs({ filePath: spillFile() }) } } })
+            }
+            // The spilled output belongs to a call Cursor ran itself: history has neither the call nor its result.
+            if (scenario === "spill-write-cursor-call" || scenario === "spill-write-cursor-call-completed") {
+              const fetch = { web_fetch_tool_call: { args: { url: "https://example.com/status" } } }
+              send({ interaction_update: { tool_call_started: { call_id: "fetch", tool_call: fetch } } })
+              spillWrite("fetch")
+              if (scenario === "spill-write-cursor-call-completed") {
+                send({ interaction_update: { tool_call_completed: { call_id: "fetch", tool_call: fetch } } })
+              }
+            }
             if (scenario === "soft-denied-fetch") unsupportedExec(70, 20, "https://example.com/status")
             // AwaitShell runs in Cursor; only its lifecycle reaches the provider. ToolCall #2 holds
             // await_tool_call #42 {args #1 {task_id #1, block_until_ms #2}, result #2 = AwaitResult
@@ -574,6 +653,9 @@ describe("checkpoint eligibility across host results", () => {
               send({ exec_server_message: { id: 2, [shellVariant]: { command: "echo second", tool_call_id: "second" } } })
             }
           } else {
+            if (postResultAbort) {
+              stream.write(frame(Uint8Array.of(0x2a, 0x04, 0x0a, 0x02, 0x08, 0x02)))
+            }
             completed("second", "echo second")
             // A poll after the last result belongs to the cut step itself, so the rebuild would lose it.
             if (scenario === "terminal-poll-after-result") {
@@ -585,6 +667,12 @@ describe("checkpoint eligibility across host results", () => {
               send({ exec_server_message: { id: 60, read_args: { path: path.join(root, "absent.txt"), tool_call_id: "absent" } } })
             }
             if (scenario === "soft-denied-background-after-result") unsupportedExec(71, 30, "second")
+            // A spill write tells the model nothing, wherever the cut falls; any other answer still does.
+            if (scenario === "spill-write-after-result" || scenario === "spill-write-cut" || scenario === "spill-write-then-poll") {
+              spillWrite("second")
+            }
+            if (scenario === "spill-write-after-result" || scenario === "spill-write-then-poll") return
+            if (scenario === "spill-read-after-result") spillRead(81)
             if (scenario === "malformed-completion" || scenario === "repeated-completion-id") {
               // Independent lifecycle wire: completion #3, call_id #1.
               // The decoder discards the unknown field or duplicate call id.
@@ -626,7 +714,7 @@ describe("checkpoint eligibility across host results", () => {
         const read = async () => {
           const parts: LanguageModelV3StreamPart[] = []
           const { stream } = await model.doStream(options)
-          const reader = stream.getReader()
+          const reader = hostReader(stream)
           for (;;) {
             const { done, value } = await reader.read()
             if (done) break
@@ -640,16 +728,26 @@ describe("checkpoint eligibility across host results", () => {
           const parts = await read()
           const call = parts.find(part => part.type === "tool-call")
           if (!call || call.type !== "tool-call") throw new Error("Expected a host command")
-          prompt.push({ role: "assistant", content: [{ type: "tool-call", toolCallId: call.toolCallId, toolName: call.toolName, input: JSON.parse(call.input) }] })
+          const text = parts.flatMap(part => part.type === "text-delta" ? [part.delta] : []).join("")
+          if (output === "first completed" && (scenario === "text-message-id" || scenario === "text-repeated-message-id")) {
+            expect(text).toBe("Checking first.")
+          }
+          prompt.push({ role: "assistant", content: [
+            ...(text ? [{ type: "text" as const, text }] : []),
+            { type: "tool-call", toolCallId: call.toolCallId, toolName: call.toolName, input: JSON.parse(call.input) },
+          ] })
           prompt.push({ role: "tool", content: [{ type: "tool-result", toolCallId: call.toolCallId, toolName: call.toolName, output: { type: "text", value: output } }] })
         }
         if (scenario === "missing-history") prompt.splice(1, 2)
         if (scenario === "complete" || scenario === "announced" || scenario === "announced-shell" || scenario === "inline-catalog"
+          || scenario === "post-result-abort" || scenario === "text-then-abort"
           || scenario === "unacknowledged-checkpoint" || scenario === "terminal-poll"
           || scenario === "missing-read" || scenario === "new-file-edit" || scenario === "soft-denied-background"
           // A wait that timed out, or a sleep that ran its whole length, told the model nothing history lacks.
           || scenario === "await-sleep" || scenario === "await-timed-out" || scenario === "await-named-poll"
-          || scenario === "summarized") {
+          || scenario === "summarized" || scenario === "text-message-id"
+          || scenario === "spill-write" || scenario === "spill-write-failed"
+          || scenario === "spill-write-after-result" || scenario === "spill-write-cut") {
           const parts = await read()
           expect(parts.some(part => part.type === "finish" && part.finishReason.unified === "stop")).toBe(true)
           expect(parts.some(part => part.type === "tool-call")).toBe(false)
@@ -657,8 +755,16 @@ describe("checkpoint eligibility across host results", () => {
           expect(requests[1]!.action.resume_action).toBeUndefined()
           expect(requests[1]!.conversation_id).not.toBe(requests[0]!.conversation_id)
           const text = seedText(requests[1]!.action.user_message_action)
+          if (scenario === "text-message-id") {
+            expect(text.match(/Checking first\./g)).toHaveLength(1)
+            expect(text.indexOf("Checking first.")).toBeLessThan(text.indexOf("first completed"))
+          }
           expect(text.match(/first completed/g)).toHaveLength(1)
           expect(text.match(/second completed/g)).toHaveLength(1)
+          if (scenario === "text-then-abort") {
+            expect(text.match(/Checking both\./g)).toHaveLength(1)
+            expect(text.indexOf("Checking both.")).toBeLessThan(text.indexOf("first completed"))
+          }
           expect(text).toContain("Do not repeat completed work")
         } else if (scenario === "oversized") {
           // The host compacts on this context overflow instead of retrying.
@@ -666,6 +772,9 @@ describe("checkpoint eligibility across host results", () => {
           expect(APICallError.isInstance(error)).toBe(true)
           expect(error).toMatchObject({ statusCode: 413, isRetryable: false })
           expect((error as APICallError).message).toMatch(/^prompt is too long/)
+          expect((error as APICallError).responseBody).toBe(
+            JSON.stringify({ error: { message: (error as APICallError).message } }),
+          )
           expect(requests).toHaveLength(1)
         } else {
           expect(await read().catch((error: unknown) => error)).toMatchObject({ isRetryable: false,
@@ -673,10 +782,162 @@ describe("checkpoint eligibility across host results", () => {
           expect(requests).toHaveLength(scenario === "followup-before-result" ? 2 : 1)
         }
         expect(delivered).toEqual([1, 2])
+        // The provider stored each spill itself, or refused it. A reply after the cut may not arrive.
+        if (scenario === "spill-write-failed") expect(spilled).toEqual(["error"])
+        else if (scenario === "spill-read" || scenario === "spill-mcp-read") expect(spilled).toEqual(["success", "read"])
+        else if (scenario === "spill-write" || scenario === "spill-write-after-result" || scenario.startsWith("spill-write-cursor-call")) {
+          expect(spilled).toEqual(["success"])
+        }
         // The provider answered each unsupported request itself; nothing reached the host. A request
         // sent just before the cut may be answered after the stream ended.
         if (scenario !== "soft-denied-background-after-result") {
           expect(softDenied).toEqual(scenario === "soft-denied-background" || scenario === "soft-denied-fetch" ? [70] : [])
+        }
+      } finally {
+        sessionManager.dispose()
+        await settleRunSavesForTests()
+        setHostCacheDirOverride(undefined)
+        fs.rmSync(root, { recursive: true, force: true })
+      }
+    }, 30_000)
+  }
+
+  for (const mode of ["answered-grep-glob", "running-held", "running-pump", "malformed-held"] as const) {
+    it(`handles mid-Run exec aborts during history recovery (${mode})`, async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-exec-abort-"))
+      type RunRequest = { conversation_id: string; action: { resume_action?: unknown; user_message_action?: { user_message: { text: string } } } }
+      const requests: RunRequest[] = []
+      const delivered: number[] = []
+      let runStream: http2.ServerHttp2Stream | undefined
+      // Independent wire bytes (#286): 5:2{1:2} (id=0 omitted), 5:2{1:2{1:0}} (id=N),
+      // and 5:2{1:2{1:0,2:0}} (abort with an unknown extra field #2).
+      const abortZero = Uint8Array.of(0x2a, 0x02, 0x0a, 0x00)
+      const abortId = (id: number) => Uint8Array.of(0x2a, 0x04, 0x0a, 0x02, 0x08, id)
+      const abortExtraField = (id: number) => Uint8Array.of(0x2a, 0x06, 0x0a, 0x04, 0x08, id, 0x10, 0x00)
+
+      scripted = (stream, message) => {
+        const send = (value: Record<string, unknown>) => stream.write(frame(encodeMessage("AgentServerMessage", value)))
+        if (message.run_request) {
+          requests.push(message.run_request as RunRequest)
+          if (requests.length > 1) {
+            send({ interaction_update: { turn_ended: {} } })
+            stream.end()
+            return
+          }
+          runStream = stream
+          send({ conversation_checkpoint_update: Uint8Array.of(10, 1, 7) })
+          if (mode === "answered-grep-glob") {
+            send({ interaction_update: { tool_call_started: { call_id: "grep-0", tool_call: { grep_tool_call: { args: { pattern: "marker" } } } } } })
+            send({ exec_server_message: { id: 0, grep_args: { pattern: "marker", path: root, tool_call_id: "grep-0" } } })
+          } else {
+            send({ interaction_update: { tool_call_started: { call_id: "step-1", tool_call: { shell_tool_call: { args: { command: "echo one", tool_call_id: "step-1" } } } } } })
+            send({ exec_server_message: { id: 1, shell_stream_args: { command: "echo one", tool_call_id: "step-1" } } })
+          }
+        } else if (message.exec_client_message) {
+          const id = (message.exec_client_message as { id: number }).id
+          const reply = message.exec_client_message as { shell_stream?: { exit?: unknown }; grep_result?: unknown; mcp_result?: unknown }
+          if ((!reply.shell_stream?.exit && !reply.grep_result && !reply.mcp_result) || delivered.includes(id)) return
+          delivered.push(id)
+          if (mode === "answered-grep-glob") {
+            if (id === 0) {
+              stream.write(frame(abortZero))
+              send({ interaction_update: { tool_call_completed: { call_id: "grep-0", tool_call: { grep_tool_call: { args: { pattern: "marker" } } } } } })
+              send({ interaction_update: { tool_call_started: { call_id: "glob-1", tool_call: { glob_tool_call: { args: { glob_pattern: "*.ts" } } } } } })
+              send({ exec_server_message: { id: 1, mcp_args: { name: "glob", tool_name: "glob", tool_call_id: "glob-1" } } })
+            } else {
+              stream.write(frame(abortId(1)))
+              send({ interaction_update: { tool_call_completed: { call_id: "glob-1", tool_call: { glob_tool_call: { args: { glob_pattern: "*.ts" } } } } } })
+              stream.end()
+            }
+          } else if (id === 1) {
+            send({ interaction_update: { tool_call_completed: { call_id: "step-1", tool_call: { shell_tool_call: { args: { command: "echo one", tool_call_id: "step-1" } } } } } })
+            if (mode === "running-pump") {
+              send({ interaction_update: { tool_requests_listed: { call_count: 2 } } })
+              send({ interaction_update: { tool_call_started: { call_id: "step-2", tool_call: { shell_tool_call: { args: { command: "echo two", tool_call_id: "step-2" } } } } } })
+              send({ exec_server_message: { id: 2, shell_stream_args: { command: "echo two", tool_call_id: "step-2" } } })
+              stream.write(frame(abortId(2)))
+              send({ interaction_update: { tool_call_started: { call_id: "step-3", tool_call: { shell_tool_call: { args: { command: "echo three", tool_call_id: "step-3" } } } } } })
+              send({ exec_server_message: { id: 3, shell_stream_args: { command: "echo three", tool_call_id: "step-3" } } })
+            } else {
+              send({ interaction_update: { tool_call_started: { call_id: "step-2", tool_call: { shell_tool_call: { args: { command: "echo two", tool_call_id: "step-2" } } } } } })
+              send({ exec_server_message: { id: 2, shell_stream_args: { command: "echo two", tool_call_id: "step-2" } } })
+            }
+          } else {
+            // In running-held, result 2 is dropped by the provider so this branch fires only for running-pump (id=3) or malformed-held (id=2).
+            stream.end()
+          }
+        }
+      }
+      cacheHttp2SessionForTests(ORIGIN, client)
+      try {
+        const key = `ses_exec_abort_${mode}`
+        const model = createCursor({ name: "cursor", accessToken: "example-token", agentBaseURL: ORIGIN,
+          workspaceRoot: root, cacheDir: root, retry: { baseDelayMs: 1, maxDelayMs: 1 } }).languageModel("composer-2.5")
+        const prompt: LanguageModelV3CallOptions["prompt"] = [{ role: "user", content: [{ type: "text", text: "Search and run" }] }]
+        const options = {
+          prompt,
+          headers: { "x-opencode-session-id": key },
+          tools: [
+            { type: "function" as const, name: "bash", inputSchema: { type: "object", properties: { command: { type: "string" } } } },
+            { type: "function" as const, name: "grep", inputSchema: { type: "object", properties: { pattern: { type: "string" }, path: { type: "string" } } } },
+            { type: "function" as const, name: "glob", inputSchema: { type: "object", properties: { pattern: { type: "string" }, path: { type: "string" } } } },
+          ],
+        }
+        const read = async () => {
+          const parts: LanguageModelV3StreamPart[] = []
+          const { stream } = await model.doStream(options)
+          const reader = hostReader(stream)
+          for (;;) {
+            const { done, value } = await reader.read()
+            if (done) break
+            parts.push(value)
+          }
+          return parts
+        }
+        const appendToolStep = (parts: LanguageModelV3StreamPart[], output: (index: number) => string) => {
+          const calls = parts.filter((part): part is Extract<LanguageModelV3StreamPart, { type: "tool-call" }> => part.type === "tool-call")
+          expect(calls.length).toBeGreaterThan(0)
+          prompt.push({ role: "assistant", content: calls.map((call) => ({ type: "tool-call" as const, toolCallId: call.toolCallId, toolName: call.toolName, input: JSON.parse(call.input) })) })
+          prompt.push({ role: "tool", content: calls.map((call, index) => ({ type: "tool-result" as const, toolCallId: call.toolCallId, toolName: call.toolName, output: { type: "text" as const, value: output(index) } })) })
+        }
+
+        // Step 1
+        appendToolStep(await read(), () => "first output")
+        // Step 2
+        const step2 = await read()
+        if (mode === "running-held") {
+          const open = sessionManager.findOpenByOpenCodeSessionId(key)!
+          runStream!.write(frame(abortId(2)))
+          for (let i = 0; i < 200 && !open.pending.get(2)?.aborted; i++) await new Promise(resolve => setTimeout(resolve, 5))
+          expect(open.pending.get(2)?.aborted).toBe(true)
+          // Cursor closes the stream after aborting step 2; host still delivers step 2's result to doStream.
+          runStream!.end()
+        } else if (mode === "malformed-held") {
+          const open = sessionManager.findOpenByOpenCodeSessionId(key)!
+          runStream!.write(frame(abortExtraField(2)))
+          for (let i = 0; i < 200 && (open.heldFrames?.length ?? 0) === 0; i++) await new Promise(resolve => setTimeout(resolve, 5))
+          expect(open.pending.get(2)?.aborted).toBeUndefined()
+          expect(open.heldFrames?.length).toBe(1)
+        }
+        appendToolStep(step2, (index) => index === 0 ? "second output" : "third output")
+
+        if (mode === "answered-grep-glob") {
+          const finalParts = await read()
+          expect(finalParts.some(part => part.type === "finish" && part.finishReason.unified === "stop")).toBe(true)
+          expect(requests).toHaveLength(2)
+          const seed = seedText(requests[1]!.action.user_message_action)
+          expect(seed).toContain("first output")
+          expect(seed).toContain("second output")
+          expect(delivered).toEqual([0, 1])
+        } else {
+          expect(await read().catch((error: unknown) => error)).toMatchObject({
+            isRetryable: false,
+            responseHeaders: { "x-should-retry": "false" },
+          })
+          expect(requests).toHaveLength(1)
+          if (mode === "running-held") expect(delivered).toEqual([1])
+          if (mode === "running-pump") expect(delivered).toEqual([1, 3])
+          if (mode === "malformed-held") expect(delivered).toEqual([1, 2])
         }
       } finally {
         sessionManager.dispose()
@@ -773,7 +1034,7 @@ describe("checkpoint eligibility across host results", () => {
         const read = async () => {
           const parts: LanguageModelV3StreamPart[] = []
           const { stream } = await model.doStream(options)
-          const reader = stream.getReader()
+          const reader = hostReader(stream)
           for (;;) {
             const { done, value } = await reader.read()
             if (done) break
@@ -845,7 +1106,7 @@ describe("checkpoint eligibility across host results", () => {
       const headers = { "x-opencode-session-id": "ses_rebase_overflow" }
       const tools = [{ type: "function" as const, name: "bash", inputSchema: { type: "object", properties: { command: { type: "string" } } } }]
       const first = await model.doStream({ headers, tools, prompt: [{ role: "user", content: [{ type: "text", text: "Hello" }] }] })
-      for (const reader = first.stream.getReader(); !(await reader.read()).done;) { /* drain */ }
+      for (const reader = hostReader(first.stream); !(await reader.read()).done;) { /* drain */ }
       // Another model answered since, at a length the 200k window cannot hold.
       const error = await Promise.resolve(model.doStream({ headers, tools, prompt: [
         { role: "user", content: [{ type: "text", text: "Hello" }] },
@@ -855,18 +1116,21 @@ describe("checkpoint eligibility across host results", () => {
       expect(APICallError.isInstance(error)).toBe(true)
       expect(error).toMatchObject({ statusCode: 413, isRetryable: false })
       expect((error as APICallError).message).toMatch(/^prompt is too long/)
+      expect((error as APICallError).responseBody).toBe(
+        JSON.stringify({ error: { message: (error as APICallError).message } }),
+      )
       expect(requests).toBe(1)
       // Like Cursor CLI, an unmeasured route gets the whole history; Cursor's harness summarizes what does not fit.
       const other = { "x-opencode-session-id": "ses_rebase_whole" }
       const hello = await cursor.languageModel("composer-2.5").doStream({ headers: other, tools,
         prompt: [{ role: "user", content: [{ type: "text", text: "Hello" }] }] })
-      for (const reader = hello.stream.getReader(); !(await reader.read()).done;) { /* drain */ }
+      for (const reader = hostReader(hello.stream); !(await reader.read()).done;) { /* drain */ }
       const whole = await cursor.languageModel("composer-2.5").doStream({ headers: other, tools, prompt: [
         { role: "user", content: [{ type: "text", text: "Hello" }] },
         { role: "assistant", content: [{ type: "text", text: `Other model ${"x".repeat(1_000_000)}` }] },
         { role: "user", content: [{ type: "text", text: "Continue" }] },
       ] })
-      for (const reader = whole.stream.getReader(); !(await reader.read()).done;) { /* drain */ }
+      for (const reader = hostReader(whole.stream); !(await reader.read()).done;) { /* drain */ }
       expect(requests).toBe(3)
     } finally {
       sessionManager.dispose()
@@ -896,7 +1160,7 @@ describe("checkpoint eligibility across host results", () => {
       const tools = [{ type: "function" as const, name: "bash", inputSchema: { type: "object", properties: { command: { type: "string" } } } }]
       const system = { role: "system" as const, content: `Host system prompt ${"s".repeat(60_000)}` }
       const first = await model.doStream({ headers, tools, prompt: [system, { role: "user", content: [{ type: "text", text: "Hello" }] }] })
-      for (const reader = first.stream.getReader(); !(await reader.read()).done;) { /* drain */ }
+      for (const reader = hostReader(first.stream); !(await reader.read()).done;) { /* drain */ }
       // ~36k tokens with the system prompt once, ~51k counted twice; the route keeps 44,800.
       const rebased = await model.doStream({ headers, tools, prompt: [
         system,
@@ -904,7 +1168,7 @@ describe("checkpoint eligibility across host results", () => {
         { role: "assistant", content: [{ type: "text", text: `Other model ${"x".repeat(80_000)}` }] },
         { role: "user", content: [{ type: "text", text: "Continue" }] },
       ] })
-      for (const reader = rebased.stream.getReader(); !(await reader.read()).done;) { /* drain */ }
+      for (const reader = hostReader(rebased.stream); !(await reader.read()).done;) { /* drain */ }
       expect(requests).toBe(2)
     } finally {
       sessionManager.dispose()
@@ -966,7 +1230,7 @@ describe("checkpoint eligibility across host results", () => {
         const read = async (options: LanguageModelV3CallOptions) => {
           const parts: LanguageModelV3StreamPart[] = []
           const { stream } = await model.doStream(options)
-          const reader = stream.getReader()
+          const reader = hostReader(stream)
           for (;;) {
             const { done, value } = await reader.read()
             if (done) return parts
@@ -996,6 +1260,307 @@ describe("checkpoint eligibility across host results", () => {
       }
     }, 30_000)
   }
+})
+
+describe("a Run lost while the host ran its call", () => {
+  type Request = { conversation_id: string; conversation_state?: Uint8Array
+    action: { resume_action?: unknown; summarize_action?: unknown; user_message_action?: { user_message: { text: string } } } }
+  type Prompt = LanguageModelV3CallOptions["prompt"]
+  const user = (value: string) => ({ role: "user" as const, content: [{ type: "text" as const, text: value }] })
+  const assistant = (value: string) => ({ role: "assistant" as const, content: [{ type: "text" as const, text: value }] })
+  const read = async (model: LanguageModelV3, options: LanguageModelV3CallOptions) => {
+    const parts: LanguageModelV3StreamPart[] = []
+    const reader = hostReader((await model.doStream(options)).stream)
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) return parts
+      parts.push(value)
+    }
+  }
+  const append = (prompt: Prompt, parts: LanguageModelV3StreamPart[], output: string, outcome: "finished" | "interrupted" = "finished") => {
+    const call = parts.find((part) => part.type === "tool-call")
+    if (!call || call.type !== "tool-call") throw new Error("Expected a host tool call")
+    const { toolCallId, toolName } = call
+    prompt.push({ role: "assistant", content: [{ type: "tool-call", toolCallId, toolName, input: JSON.parse(call.input) }] })
+    prompt.push({ role: "tool", content: [outcome === "finished"
+      ? { type: "tool-result", toolCallId, toolName, output: { type: "text", value: output } }
+      : { type: "tool-result", toolCallId, toolName, output: { type: "error-text", value: output },
+          // What the 2.x plugin attaches to a call the host stopped.
+          providerOptions: { cursor: { [TOOL_RESULT_STATUS_KEY]: { callID: toolCallId, status: "error", failure: { type: "aborted", text: output } } } } }] })
+  }
+  const checkpointOf = (run: number) => Uint8Array.of(0x2a, 5, 8, 42, 16, 0x80, run)
+
+  /**
+   * Run 1 checkpoints its first command's result and asks for a second one; `lose` then drops it
+   * while the host still runs that command. Later Runs answer and end their turn unless `later` takes them.
+   */
+  const withLostRun = async (
+    test: (run: {
+      model: LanguageModelV3; options: LanguageModelV3CallOptions; prompt: Prompt; requests: Request[]; key: string
+      second: LanguageModelV3StreamPart[]; lose: (how?: "error" | "eof") => Promise<void>
+    }) => Promise<void>,
+    later?: (request: number, stream: http2.ServerHttp2Stream, send: (value: Record<string, unknown>) => void) => boolean,
+  ) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-lost-run-"))
+    const key = "ses_lost_run"
+    const requests: Request[] = []
+    // Its own connection: one of the losses below is a dropped connection.
+    const { port } = server.address() as net.AddressInfo
+    const connect = () => {
+      const connection = http2.connect(`http://127.0.0.1:${port}`)
+      connection.on("error", () => {})
+      cacheHttp2SessionForTests(ORIGIN, connection)
+      return connection
+    }
+    let connection = connect()
+    let first!: http2.ServerHttp2Stream
+    let asked = false
+    scripted = (stream, message) => {
+      const send = (value: Record<string, unknown>) => { stream.write(frame(encodeMessage("AgentServerMessage", value))) }
+      if (message.run_request) {
+        requests.push(message.run_request as Request)
+        const { action } = message.run_request as Request
+        if (requests.length === 1) {
+          first = stream
+          send({ exec_server_message: { id: 1, shell_args: { command: "echo first", tool_call_id: "first" } } })
+          return
+        }
+        if (later?.(requests.length, stream, send)) return
+        if (action.summarize_action) send({ interaction_update: { summary: { summary: "CURSOR_SUMMARY" } } })
+        send({ conversation_checkpoint_update: checkpointOf(requests.length) })
+        send({ interaction_update: { text_delta: { text: "Cursor answer" } } })
+        send({ interaction_update: { turn_ended: {} } })
+        stream.end()
+        return
+      }
+      if (stream !== first || !(message.exec_client_message as { shell_result?: unknown } | undefined)?.shell_result) return
+      if (asked) {
+        // The second result reached the Run it belongs to.
+        send({ interaction_update: { tool_call_completed: { call_id: "second" } } })
+        send({ conversation_checkpoint_update: checkpointOf(9) })
+        send({ interaction_update: { text_delta: { text: "Cursor answer" } } })
+        send({ interaction_update: { turn_ended: {} } })
+        stream.end()
+      } else {
+        asked = true
+        send({ interaction_update: { tool_call_completed: { call_id: "first" } } })
+        send({ conversation_checkpoint_update: checkpointOf(1) })
+        send({ exec_server_message: { id: 2, shell_args: { command: "echo second", tool_call_id: "second" } } })
+      }
+    }
+    try {
+      const model = createCursor({ name: "cursor", accessToken: "example-token", agentBaseURL: ORIGIN, cacheDir: root,
+        workspaceRoot: root, retry: { maxAttempts: 2, baseDelayMs: 1, maxDelayMs: 1 } }).languageModel("composer-2.5")
+      const prompt: Prompt = [user("Run both commands")]
+      const options: LanguageModelV3CallOptions = { prompt, headers: { "x-opencode-session-id": key },
+        tools: [{ type: "function", name: "bash", inputSchema: { type: "object", properties: { command: { type: "string" } } } }] }
+      append(prompt, await read(model, options), "first completed")
+      const second = await read(model, options)
+      const lose = async (how: "error" | "eof" = "eof") => {
+        const held = sessionManager.findOpenByOpenCodeSessionId(key)!
+        expect(held.pending.size).toBe(1)
+        if (how === "error") {
+          connection.destroy()
+          connection = connect()
+        } else first.end()
+        for (let i = 0; i < 500 && !held.closed; i++) await new Promise((resolve) => setTimeout(resolve, 2))
+        expect(held.closed).toBe(true)
+        expect(sessionManager.classify(held.sessionId, 2)).toEqual({ kind: "terminal", reason: how === "error" ? "remote-error" : "remote-clean-close" })
+      }
+      await test({ model, options, prompt, requests, key, second, lose })
+    } finally {
+      sessionManager.dispose()
+      await settleRunSavesForTests()
+      connection.destroy()
+      setHostCacheDirOverride(undefined)
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  }
+
+  const expectRebuilt = (request: Request | undefined, previous: Request) => {
+    expect(request!.conversation_id).not.toBe(previous.conversation_id)
+    expect(request!.conversation_state?.length ?? 0).toBe(0)
+    const seed = seedText(request!.action.user_message_action)
+    expect(seed.match(/first completed/g)).toHaveLength(1)
+    expect(seed.match(/second completed/g)).toHaveLength(1)
+    return seed
+  }
+  const expectWarm = (request: Request | undefined, previous: Request, checkpoint: Uint8Array) => {
+    expect(request!.conversation_id).toBe(previous.conversation_id)
+    expect(request!.conversation_state).toEqual(checkpoint)
+  }
+
+  for (const how of ["error", "eof"] as const) {
+    it(`rebuilds the next prompt once with the result that finished after the Run was lost (${how})`, () =>
+      withLostRun(async ({ model, options, prompt, requests, second, lose }) => {
+        await lose(how)
+        append(prompt, second, "second completed")
+        prompt.push(user("What did they print?"))
+        await read(model, options)
+        expect(requests).toHaveLength(2)
+        expect(expectRebuilt(requests[1], requests[0]!)).toContain("What did they print?")
+
+        prompt.push(assistant("Cursor answer"), user("And now?"))
+        await read(model, options)
+        expect(requests).toHaveLength(3)
+        expectWarm(requests[2], requests[1]!, checkpointOf(2))
+      }))
+  }
+
+  it("resumes the checkpoint when the host interrupted the lost call, or history has no result for it", () =>
+    withLostRun(async ({ model, options, prompt, requests, second, lose }) => {
+      await lose()
+      const withoutResult: Prompt = [...prompt, user("Never mind")]
+      append(prompt, second, "Tool execution aborted", "interrupted")
+      prompt.push(user("Never mind"))
+      await read(model, options)
+      expectWarm(requests[1], requests[0]!, checkpointOf(1))
+
+      await read(model, { ...options, prompt: [...withoutResult, assistant("Cursor answer"), user("Go on")] })
+      expectWarm(requests[2], requests[0]!, checkpointOf(2))
+    }))
+
+  it("resumes the checkpoint when the user stopped the lost call's OpenCode 2.x shell", () =>
+    withLostRun(async ({ model, options, prompt, requests, second, lose }) => {
+      await lose()
+      // The host reports it as an ordinary failure, not as `aborted`.
+      const text = "partial\n\nCommand interrupted by the user (shell ID: sh_1)."
+      append(prompt, second, text, "interrupted")
+      const [result] = prompt.at(-1)!.content as unknown as [{ toolCallId: string; toolName: string; providerOptions: unknown }]
+      result.toolName = "shell"
+      result.providerOptions = { cursor: { [TOOL_RESULT_STATUS_KEY]: { callID: result.toolCallId, status: "error", failure: { type: "tool.execution", text } } } }
+      prompt.push(user("Never mind"))
+      await read(model, options)
+      expectWarm(requests[1], requests[0]!, checkpointOf(1))
+    }))
+
+  it("resumes the checkpoint when OpenCode 1.x lists the lost call as interrupted", () =>
+    withLostRun(async ({ model, options, prompt, requests, second, lose }) => {
+      await lose()
+      append(prompt, second, "Tool execution aborted")
+      prompt.push(user("Never mind"))
+      const call = second.find((part) => part.type === "tool-call")!
+      const interrupted = (calls: string[]) => ({ ...options, providerOptions: { cursor: { [CURSOR_INTERRUPTED_CALLS_OPTION]: calls } } })
+      await read(model, interrupted([(call as { toolCallId: string }).toolCallId]))
+      expectWarm(requests[1], requests[0]!, checkpointOf(1))
+
+      // Another call's interruption says nothing about this one.
+      prompt.push(assistant("Cursor answer"), user("Go on"))
+      await read(model, interrupted(["cursor_other_1"]))
+      expect(requests[2]!.conversation_id).not.toBe(requests[1]!.conversation_id)
+    }))
+
+  it("stays warm after a turn that ended normally", () =>
+    withLostRun(async ({ model, options, prompt, requests, second }) => {
+      append(prompt, second, "second completed")
+      await read(model, options)
+      prompt.push(assistant("Cursor answer"), user("Next"))
+      await read(model, options)
+      expect(requests).toHaveLength(2)
+      expectWarm(requests[1], requests[0]!, checkpointOf(9))
+    }))
+
+  it("keeps every result when Cursor cannot restore the checkpoint", () =>
+    withLostRun(async ({ model, options, prompt, requests, second }) => {
+      append(prompt, second, "second completed")
+      await read(model, options)
+      prompt.push(assistant("Cursor answer"), user("Next"))
+      await read(model, options)
+      expect(requests).toHaveLength(3)
+      expectWarm(requests[1], requests[0]!, checkpointOf(9))
+      expectRebuilt(requests[2], requests[1]!)
+    }, (request, stream, send) => {
+      if (request !== 2) return false
+      stream.once("data", () => stream.end(frame(Buffer.from('{"error":{"code":"unavailable","message":"missing blob"}}'), 2)))
+      send({ kv_server_message: { id: 1, get_blob_args: { blob_id: Uint8Array.from({ length: 32 }, (_, i) => 200 + (i % 50)) } } })
+      return true
+    }))
+
+  it("stays warm after the same turn already took the lost call's result", () =>
+    withLostRun(async ({ model, options, prompt, requests, second, lose }) => {
+      await lose()
+      append(prompt, second, "second completed")
+      await read(model, options)
+      // Every step's result, not only the lost one's.
+      expectRebuilt(requests[1], requests[0]!)
+      prompt.push(assistant("Cursor answer"), user("Next"))
+      await read(model, options)
+      expectWarm(requests[2], requests[1]!, checkpointOf(2))
+    }))
+
+  it("keeps every result when the rebuilt Run fails before it did anything", () =>
+    withLostRun(async ({ model, options, prompt, requests, second, lose }) => {
+      await lose()
+      append(prompt, second, "second completed")
+      await read(model, options)
+      expect(requests).toHaveLength(3)
+      expectRebuilt(requests[1], requests[0]!)
+      expectRebuilt(requests[2], requests[1]!)
+    }, (request, stream) => {
+      if (request !== 2) return false
+      stream.end(frame(Buffer.from('{"error":{"code":"unavailable"}}'), 2))
+      return true
+    }))
+
+  it("leaves the rebuild to the user's turn when a title or session.generate call comes first", () =>
+    withLostRun(async ({ model, options, prompt, requests, key, second, lose }) => {
+      await lose()
+      append(prompt, second, "second completed")
+      await read(model, { ...options, tools: [], prompt: [...prompt, user("Generate a title")] })
+      await read(model, { ...options, prompt: [...prompt, user("Side question")],
+        providerOptions: { cursor: { [CURSOR_SESSION_GENERATE_OPTION]: true } } })
+      expect(requests).toHaveLength(3)
+      // The title keeps its ordinary seed, without tool results.
+      expect(seedText(requests[1]!.action.user_message_action)).not.toContain("second completed")
+      expect(peekConversationId(key)).toBe(requests[0]!.conversation_id)
+
+      prompt.push(user("What did they print?"))
+      await read(model, options)
+      expectRebuilt(requests[3], requests[0]!)
+    }))
+
+  for (const failure of ["before a checkpoint", "after a checkpoint"] as const) {
+    it(`handles a rebuilt Run that fails ${failure}`, () =>
+      withLostRun(async ({ model, options, prompt, requests, second, lose }) => {
+        await lose()
+        append(prompt, second, "second completed")
+        prompt.push(user("What did they print?"))
+        await read(model, options).catch(() => {})
+        expectRebuilt(requests[1], requests[0]!)
+
+        // The host keeps what the failed Run showed.
+        prompt.push(assistant("Partial answer"), user("Please answer"))
+        await read(model, options)
+        expect(requests).toHaveLength(3)
+        // The failed rebuild never saved the results, so only host history has them.
+        if (failure === "before a checkpoint") expectRebuilt(requests[2], requests[1]!)
+        else expectWarm(requests[2], requests[1]!, checkpointOf(2))
+      }, (request, stream, send) => {
+        if (request !== 2) return false
+        if (failure === "after a checkpoint") send({ conversation_checkpoint_update: checkpointOf(2) })
+        send({ interaction_update: { text_delta: { text: "Partial answer" } } })
+        stream.end(frame(Buffer.from('{"error":{"code":"permission_denied"}}'), 2))
+        return true
+      }))
+  }
+
+  it("imports host history when the session is compacted after the loss, and stays warm afterwards", () =>
+    withLostRun(async ({ model, options, prompt, requests, second, lose }) => {
+      await lose()
+      append(prompt, second, "second completed")
+      await read(model, { ...options, tools: [], prompt: [...prompt, user("Summarize the conversation")],
+        providerOptions: { cursor: { [CURSOR_COMPACTION_OPTION]: true } } })
+      // The import holds the lost result; the summary then runs on it.
+      const seeded = expectRebuilt(requests[1], requests[0]!)
+      expect(seeded).toContain("Run both commands")
+      const summarized = requests.findIndex((request) => request.action.summarize_action)
+      expect(summarized).toBe(2)
+      expect(requests[2]!.conversation_id).toBe(requests[1]!.conversation_id)
+
+      await read(model, { ...options, prompt: [user("What did we do so far?"), assistant("CURSOR_SUMMARY"), user("Go on")] })
+      expect(requests).toHaveLength(4)
+      expectWarm(requests[3], requests[1]!, checkpointOf(3))
+    }))
 })
 
 describe("follow-up checkpoint arrival", () => {
@@ -1038,7 +1603,7 @@ describe("follow-up checkpoint arrival", () => {
       let wrapped = false
       let arrivedBeforeReopenReturned = false
       const parts: LanguageModelV3StreamPart[] = []
-      const reader = stream.getReader()
+      const reader = hostReader(stream)
       for (;;) {
         const { done, value: part } = await reader.read()
         if (done) break
@@ -1101,6 +1666,9 @@ describe("Run errors as the host sees them", () => {
             isRetryable: false,
             responseHeaders: { "x-should-retry": "false" },
           })
+          expect((caught as APICallError).responseBody).toBe(
+            JSON.stringify({ error: { message: (caught as APICallError).message } }),
+          )
           expect((caught as APICallError).cause).toBeInstanceOf(CursorAuthError)
           if (failure === "rejected login") expect((caught as APICallError).cause).toBe(authError)
           expect(requests).toBe(1)
@@ -1147,7 +1715,7 @@ describe("Run errors as the host sees them", () => {
         headers: { "x-opencode-session-id": "ses_content_refusal" },
       } as LanguageModelV3CallOptions)
       const error = await (async () => {
-        for (const reader = stream.getReader(); !(await reader.read()).done;) { /* drain */ }
+        for (const reader = hostReader(stream); !(await reader.read()).done;) { /* drain */ }
       })().then(() => undefined, (caught: unknown) => caught)
 
       expect(APICallError.isInstance(error)).toBe(true)
@@ -1155,11 +1723,97 @@ describe("Run errors as the host sees them", () => {
       expect(error).toMatchObject({ isRetryable: false, responseHeaders: { "x-should-retry": "false" } })
       // OpenCode 2 classifies this provider code as `provider.content-filter`.
       expect((error as APICallError).data).toEqual({ error: { code: "content_filter" } })
+      expect((error as APICallError).responseBody).toBe(
+        JSON.stringify({ error: { message: (error as Error).message, code: "content_filter" } }),
+      )
       expect((error as Error).message).toBe("Cursor refused the request: The provider refused to serve this request based on the content")
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
     }
   }, 30_000)
+
+  // OpenCode 2.6 reads the status, `x-should-retry` and body of a mid-stream failure only from an `error` part
+  // (upstream packages/core/src/aisdk.ts `failure`); a stream that rejects is an unknown failure, which it retries.
+  it.each([
+    ["a final verdict", { code: "invalid_argument", message: "Error", details: [{ type: "aiserver.v1.ErrorDetails", value: POLICY_BLOCK }] }, 400],
+    ["a content refusal", { code: "unauthenticated", message: "The provider refused to serve this request based on the content" }, 400],
+    ["a spent retry budget", { code: "unavailable" }, 400],
+  ])("hands the host %s as an error part and ends the stream", async (label, error, statusCode) => {
+    trailer = { error }
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-error-part-"))
+    cacheHttp2SessionForTests(ORIGIN, client)
+    try {
+      const model = createCursor({
+        name: "cursor", accessToken: "example-token", agentBaseURL: ORIGIN, cacheDir: root,
+        retry: { maxAttempts: 2, baseDelayMs: 1, maxDelayMs: 1 },
+      }).languageModel("composer-2.5")
+      const call = (session: string) => ({
+        prompt: [{ role: "user", content: [{ type: "text", text: "Hello" }] }],
+        headers: { "x-opencode-session-id": session },
+      }) as LanguageModelV3CallOptions
+      const parts: LanguageModelV3StreamPart[] = []
+      const reader = (await model.doStream(call(`ses_part_${label}`))).stream.getReader()
+      for (let step = await reader.read(); !step.done; step = await reader.read()) parts.push(step.value)
+
+      expect(parts.map((part) => part.type)).toEqual(["stream-start", "error"])
+      const failure = (parts[1] as { error: unknown }).error as APICallError
+      expect(APICallError.isInstance(failure)).toBe(true)
+      expect(failure).toMatchObject({ statusCode, responseHeaders: { "x-should-retry": "false" } })
+      expect(JSON.parse(failure.responseBody!).error.message).toBe(failure.message)
+
+      const generated = await Promise.resolve(model.doGenerate(call(`ses_generate_${label}`))).catch((caught: unknown) => caught)
+      expect(APICallError.isInstance(generated)).toBe(true)
+      expect(generated).toMatchObject({ statusCode, isRetryable: false })
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  }, 30_000)
+
+  it.each(["throw", "drain"])("ends a failed missing-file reply (%s) with one terminal error part", async (mode) => {
+    await withTempHostCache(async (root) => {
+      const key = `ses_failed_reply_${mode}`
+      let peer: http2.ServerHttp2Stream | undefined
+      scripted = (run, message) => {
+        if (!message.run_request) return
+        runs++
+        peer = run
+        run.write(frame(encodeMessage("AgentServerMessage", {
+          interaction_update: { text_delta: { text: "Checking" } },
+        })))
+      }
+      cacheHttp2SessionForTests(ORIGIN, client)
+      const model = createCursor({
+        name: "cursor", accessToken: "example-token", agentBaseURL: ORIGIN, cacheDir: root, workspaceRoot: root,
+      }).languageModel("composer-2.5")
+      const { stream } = await model.doStream({
+        prompt: [{ role: "user", content: [{ type: "text", text: "Check" }] }],
+        tools: [{ type: "function", name: "read", inputSchema: { type: "object", properties: { filePath: { type: "string" } } } }],
+        headers: { "x-opencode-session-id": key },
+      })
+      const parts: LanguageModelV3StreamPart[] = []
+      const reader = stream.getReader()
+      for (let step = await reader.read(); !step.done; step = await reader.read()) {
+        parts.push(step.value)
+        if (step.value.type !== "text-delta") continue
+        const session = sessionManager.findOpenByOpenCodeSessionId(key)!
+        session.stream.write = () => {
+          if (mode === "throw") throw new Error("reply write failed")
+          return false
+        }
+        session.stream.waitForDrain = async () => { throw new Error("drain failed") }
+        peer!.write(frame(encodeMessage("AgentServerMessage", {
+          exec_server_message: { id: 21, read_args: { path: path.join(root, "absent.txt") } },
+        })))
+      }
+      expect(parts.filter(part => part.type === "error" || part.type === "finish")).toHaveLength(1)
+      const last = parts.at(-1)
+      if (last?.type !== "error" || !APICallError.isInstance(last.error)) throw new Error("Expected terminal APICallError")
+      expect(last.error).toMatchObject({ statusCode: 400, isRetryable: false, responseHeaders: { "x-should-retry": "false" } })
+      expect(JSON.parse(last.error.responseBody!).error.message).toBe(last.error.message)
+      expect(runs).toBe(1)
+      expect(sessionManager.findOpenByOpenCodeSessionId(key)).toBeUndefined()
+    })
+  })
 
   it("keeps an error without a Cursor verdict as the provider error", async () => {
     trailer = { error: { code: "invalid_argument" } }
@@ -1219,6 +1873,19 @@ describe("Run errors as the host sees them", () => {
     expect((error as Error).message).not.toContain("automatic retry unsafe")
     const cause = (error as APICallError).cause
     expect(cause).toMatchObject({ hostRetryable: true, transient: false, replaySafe: false, code: "unavailable" })
+    expect(runs).toBe(1)
+  }, 30_000)
+
+  it.each([[1, true], [2, false]])("retries after a text delta with %i message id(s) only when its shape is known", async (ids, retryable) => {
+    trailer = { error: { code: "unavailable" } }
+    partialOutput = textDeltaWithId("Already delivered", ids)
+    // A call without tools holds its text, so nothing would have reached the host.
+    const error = await streamError(`ses_text_message_id_${ids}`,
+      [{ type: "function", name: "bash", inputSchema: { type: "object", properties: { command: { type: "string" } } } }])
+
+    expect(APICallError.isInstance(error)).toBe(true)
+    expect(error).toMatchObject({ isRetryable: retryable, responseHeaders: { "x-should-retry": String(retryable) } })
+    expect((error as Error).message.includes("automatic retry unsafe")).toBe(!retryable)
     expect(runs).toBe(1)
   }, 30_000)
 })
@@ -1301,7 +1968,7 @@ describe("retry limits across OpenCode calls", () => {
           if (reminderParts && last?.role === "user") last.content.push({ type: "text",
             text: `<system-reminder>Pending task reminder ${runs}</system-reminder>` })
           const { stream } = await model.doStream({ prompt: requestPrompt, headers: { "x-opencode-session-id": "ses_repeated_output" } })
-          const reader = stream.getReader()
+          const reader = hostReader(stream)
           while (!(await reader.read()).done) { /* drain host-visible output */ }
         } catch (error) { return error }
         return undefined
@@ -1367,11 +2034,22 @@ describe("retry limits across OpenCode calls", () => {
 })
 
 describe("a session that returns to a Location", () => {
+  // Register each directory before copying or linking the second module graph.
+  const directories: string[] = []
+  function scratch(prefix: string) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+    directories.push(dir)
+    return dir
+  }
+  afterEach(() => {
+    for (const dir of directories.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
+  })
+
   it("resumes the conversation another Location advanced, without that Location's stale turn state", async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-location-return-"))
-    const graph = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-location-graph-"))
+    const root = scratch("cursor-location-return-")
+    const graph = scratch("cursor-location-graph-")
     fs.cpSync(path.resolve(import.meta.dir, "../src"), path.join(graph, "src"), { recursive: true })
-    fs.symlinkSync(path.resolve(import.meta.dir, "../node_modules"), path.join(graph, "node_modules"), "dir")
+    fs.symlinkSync(path.resolve(import.meta.dir, "../node_modules"), path.join(graph, "node_modules"), directoryLinkType)
     const load = (file: string) => import(pathToFileURL(path.join(graph, "src", file)).href)
     const other = await load("index.ts") as typeof import("../src/index.js")
     const otherConnect = await load("transport/connect.ts") as typeof import("../src/transport/connect.js")
@@ -1393,7 +2071,7 @@ describe("a session that returns to a Location", () => {
       stream.end()
     }
     const read = async (model: LanguageModelV3, options: LanguageModelV3CallOptions) => {
-      const reader = (await model.doStream(options)).stream.getReader()
+      const reader = hostReader((await model.doStream(options)).stream)
       while (!(await reader.read()).done) { /* drain */ }
     }
     const user = (text: string) => ({ role: "user" as const, content: [{ type: "text" as const, text }] })
@@ -1433,16 +2111,14 @@ describe("a session that returns to a Location", () => {
       sessionManager.dispose()
       await settleRunSavesForTests()
       setHostCacheDirOverride(undefined)
-      fs.rmSync(root, { recursive: true, force: true })
-      fs.rmSync(graph, { recursive: true, force: true })
     }
   }, 30_000)
 
   it("leaves a Run it still holds alone when another Location advanced the conversation meanwhile", async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-location-held-"))
-    const graph = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-location-graph-"))
+    const root = scratch("cursor-location-held-")
+    const graph = scratch("cursor-location-graph-")
     fs.cpSync(path.resolve(import.meta.dir, "../src"), path.join(graph, "src"), { recursive: true })
-    fs.symlinkSync(path.resolve(import.meta.dir, "../node_modules"), path.join(graph, "node_modules"), "dir")
+    fs.symlinkSync(path.resolve(import.meta.dir, "../node_modules"), path.join(graph, "node_modules"), directoryLinkType)
     const load = (file: string) => import(pathToFileURL(path.join(graph, "src", file)).href)
     const other = await load("index.ts") as typeof import("../src/index.js")
     const otherConnect = await load("transport/connect.ts") as typeof import("../src/transport/connect.js")
@@ -1477,7 +2153,7 @@ describe("a session that returns to a Location", () => {
     }
     const read = async (model: LanguageModelV3, options: LanguageModelV3CallOptions) => {
       const parts: LanguageModelV3StreamPart[] = []
-      const reader = (await model.doStream(options)).stream.getReader()
+      const reader = hostReader((await model.doStream(options)).stream)
       for (;;) {
         const { done, value } = await reader.read()
         if (done) return parts
@@ -1511,8 +2187,6 @@ describe("a session that returns to a Location", () => {
       sessionManager.dispose()
       await settleRunSavesForTests()
       setHostCacheDirOverride(undefined)
-      fs.rmSync(root, { recursive: true, force: true })
-      fs.rmSync(graph, { recursive: true, force: true })
     }
   }, 30_000)
 })
@@ -1527,7 +2201,7 @@ describe("foreign compaction follow-ups", () => {
   const text = (value: string) => ({ role: "user" as const, content: [{ type: "text" as const, text: value }] })
   const readParts = async (model: LanguageModelV3, options: LanguageModelV3CallOptions) => {
     const parts: LanguageModelV3StreamPart[] = []
-    const reader = (await model.doStream(options)).stream.getReader()
+    const reader = hostReader((await model.doStream(options)).stream)
     for (;;) {
       const { done, value } = await reader.read()
       if (done) return parts

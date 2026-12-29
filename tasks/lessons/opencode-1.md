@@ -6,6 +6,12 @@ Operator setup: [OpenCode 1.x](../../docs/opencode-1.md).
 
 ## Plugin loading and request hooks
 
+- **The config hook is the 1.x model list.** OpenCode publishes whatever
+  `config()` writes into `provider.cursor.models`. A fresh `cursor-models.json`
+  still has to be rechecked there, or reload keeps the cached list (#301).
+  `auth.loader` runs later and cannot replace that list. A failed recheck
+  keeps the cached models (`src/plugin.ts`, `test/plugin.test.ts`).
+
 - **The 1.18 v2 API is not OpenCode 2.x.** Similar names hid incompatible hook
   signatures and provider schemas. Keep separate entrypoints and check the
   installed declarations (`src/plugin-v2.ts`).
@@ -38,6 +44,44 @@ Operator setup: [OpenCode 1.x](../../docs/opencode-1.md).
 - **Reasoning can return as text after a model switch.** A text-only provenance
   comparison mistook our own answer for a foreign provider. Match both emission
   projections (`src/protocol/turn-provenance.ts`).
+- **History after a compaction is not in order.** OpenCode 1.19.6
+  `filterCompacted` sends its compaction request, the summary, then the tail it
+  kept, so the latest answer is one from before the summary. Our own tail looked
+  foreign and every automatic compaction rebuilt the conversation; the test had
+  the tail before the summary. Keep the step an in-place summary covered and
+  match the tail to it. An import never saw the tail, so one after an imported
+  summary still rebuilds (`test/native-compaction.test.ts`).
+- **A prompt cannot show who wrote an answer.** Counting repeated requests took
+  another model's turn for the kept tail when it repeated Cursor's request and
+  words. `chat.params` follows `experimental.chat.messages.transform`, whose
+  messages name their provider: take the writer from there
+  (`CURSOR_LATEST_ANSWER_OPTION`). 2.x needs no such fact after a summary: it
+  sends the turns it keeps as text inside `<conversation-checkpoint>`, so every
+  later assistant message is newer (2.5.1 `recent-text.ts`).
+- **The kept tail hides who wrote the summary.** With another summary model, the
+  tail can still end on Cursor's own answer, so the prompt looks like Cursor's
+  and the old checkpoint resumed. The summary then freed nothing and OpenCode
+  compacted again on the next turns. Take the writer from the host: the finished
+  summary's `message.updated` names its provider and `session.compacted` commits
+  it, both published before the next prompt (1.19.6 `compaction.ts`,
+  `recordCompaction`).
+- **A hosted row is not portable after a model switch.** The AI SDK's OpenAI
+  Chat converters drop a hosted result and keep its call, and the Responses one
+  references the row's id. Other providers get Cursor's edit rows as text, put
+  before the step's first host call: left in place, a deferred row's text split
+  a Responses call from its output, which a strict backend refused with a 400
+  while another accepted it. The same holds on 2.x (`replayCursorRows`). The
+  transform hook names no model; read the last user message's
+  (`replayClassicCursorRows`, `test/plugin.test.ts`). 1.x compaction already
+  serializes history as text. Converting a tool to text bypassed the pruning
+  checks in both `message-v2.ts` and `compaction.ts`. Check a completed row with
+  `time.compacted` alongside a recent result in the same hook test.
+- **A stored reminder is not a request.** 1.19.6 `session/reminders.ts` saves its
+  plan or build-switch reminder on the latest user message. On an image-only
+  message it was the only pending text, matched nothing, and was sent as the
+  user's message after a compaction. The build switch can end with a plan path
+  after the closing tag: drop `synthetic` parts that open with the tag
+  (`pendingUserMessages`, `test/plugin.test.ts`).
 - **Plan entry can exist without `plan_enter`.** The primary-agent continuation
   and native `plan_exit` review still work. Resolve `Session.plan`, not a config
   directory, and never inject primary turns into helpers

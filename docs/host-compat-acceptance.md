@@ -13,6 +13,15 @@ Run this checklist for changes to CreatePlan, SwitchMode, file-tool substitution
 - [ ] OCP plugin discovery accepts valid JSONC without joining tokens across comments, and rejects malformed JSONC and unterminated block comments
 - [ ] Do not modify a host/vendor checkout
 
+## OpenCode 2.x native attachments
+
+- [ ] Check the [opt-in example](opencode-2.md#original-images-pdfs-and-videos) on a fresh session and a Desktop follow-up without a repeated model selection. Check the actual SDK entry, wire model and selected bytes. Use synthetic files with content absent from the prompt.
+- [ ] Compare a Desktop paste labeled `@shot.png` with an `@shot.png` path reference. Verify original bytes for the paste when enabled and host handling for the reference.
+- [ ] Confirm that three original images keep their order, a PDF uses selected documents and MP4/WebM uses selected videos. Check FPS on the request, no frame images or tool execution during video analysis, and the exact turn and original bytes in the checkpoint. A missing receipt must be visible.
+- [ ] Interrupt a video answer after a checkpoint. Verify the resumed Run receives no second upload, refuses tools, preserves earlier text and checks the original message ID. Switch to a model without video and verify the prior tool results survive a failed handoff and retry.
+- [ ] On plain and video turns, cut the first resume during a replayed prefix. Replay the answer with new chunk boundaries and a suffix. Verify one answer and the suffix in host history.
+- [ ] Reject a changed file and an unauthorized external file. A plain follow-up can use tools. Check provider switches, ordinary 1.x and 2.x requests with the option absent, and both usage sidebars.
+
 ## OpenCode 2.x model startup
 
 Use stock OpenCode 2.1.4 with the rebuilt local plugin and AI SDK entry. Isolate
@@ -24,6 +33,9 @@ operator's store. Enable provider debug logs for each run.
    Run and the response completes without `provider.no-route`.
 2. Repeat with the populated cache and compare startup with the cold run.
    Continue a conversation to verify checkpoint and frozen context continuity.
+   With a cache younger than 24 hours, reload and confirm a model or effort
+   level that Cursor now lists appears in the picker. A failed recheck must
+   leave the cached models visible.
 3. Delay AvailableModels and publication independently. Activation must remain
    pending until both finish, bounded by the readiness deadline. A pending
    GetServerConfig warmup must not postpone catalog readiness.
@@ -42,8 +54,38 @@ operator's store. Enable provider debug logs for each run.
 
 ## OpenCode 2.x foreign compaction
 
-Use stock OpenCode 2.1.4 with the rebuilt plugin and provider, isolated host
-state, and debug logs. Configure a compaction model from another provider.
+Use the latest stock OpenCode 2.x with the rebuilt plugin and provider, isolated
+host state and debug logs. Configure `agents.compaction.model` with an OpenAI
+Chat-compatible model from another provider.
+
+- With `CURSOR_OPENCODE2_NATIVE_COMPACTION` unset, compact a session with a
+  provider-executed Cursor edit row and a normal tool call. Inspect the Chat
+  request for the edit outcome once, plus the paired normal call and
+  result. Confirm the stored Cursor row is unchanged.
+- Have Cursor create three files in one parallel step, which stores deferred
+  rows, then switch to a Responses model. No message may come between a call
+  and its output. Repeat on OpenCode 1.x.
+- End a Cursor turn and the other model's turn with the same word, then return
+  to Cursor. It must know the other model's edits. Repeat with the same request
+  for both, after a restart, and after a Cursor compaction.
+- On OpenCode 1.x, compact with Cursor so that the host keeps recent turns. The
+  next turns must stay on Cursor's conversation.
+- Compact with the other model and stop OpenCode at once. After a restart
+  Cursor must rebuild from the host's history.
+- Let OpenCode compact a Cursor session by itself, with a Cursor and with the
+  other summary model. It must compact once, also when the turns it kept end on
+  Cursor's own answer. Repeat with a history too long for the Cursor model.
+
+`python3 -B scripts/live-switch.py` runs these checks and the parallel-file one
+on both majors against a scripted other model
+([scenarios](review-harness.md#model-switch-scenarios)).
+
+- Restart with `CURSOR_OPENCODE2_NATIVE_COMPACTION=1`. Run `/compact` before
+  another prompt, then exercise automatic compaction and overflow. Check the
+  saved summary model and variant, one Cursor summary per compaction, warm
+  continuation and no foreign summary request. Background preparation must
+  decline without a summary Run. Switch away from Cursor and check that the
+  configured agent handles compaction. Unset the flag for the remaining checks.
 
 1. Build a Cursor conversation, compact it, and retain recent Cursor messages
    after the summary. Confirm the next Run uses a new conversation id, the same
@@ -138,6 +180,11 @@ Install and leftover-dump cleanup: [OpenCode 2.x setup](./opencode-2.md) ([safe 
 
 ## Session edit deny
 
+On each major, fail the plan file write before review. With no final assistant
+text, verify the transcript reports the failed save and any host reason. No
+implementation question or build switch should follow. Compare with a successful
+save followed by No: only that case should report a declined review.
+
 Run on stock OpenCode 1.x and stock OpenCode 2.x after the plan-approval checks above.
 
 1. With no session edit rule, a plan-agent catalog that omits edit still asks whether to implement, and Yes switches to the build agent and uses the normal edit or patch tool.
@@ -205,6 +252,15 @@ Run on stock MiMo, Kilo, Pi, OMP, and DSH through OCP, using the shared
 5. Configure a provider whose name merely contains “cursor”; verify Cursor tools still do not activate.
 
 ## Catalog/cache diagnostics
+
+On OpenCode 2.x, connect MCP servers with `codemode` unset, true and false.
+Compare the direct tool list and Code Mode search results before and after
+loading the plugin, switching providers in one location and adding a tool.
+The MCP placement must match the host at each step. Check a permitted call
+through `execute`, an explicitly direct call, a denied tool, and the host's
+direct fallback when `execute` is denied. The
+[MCP placement scenario](review-harness.md#mcp-placement-scenario) covers these
+with the plugin loaded; check adding a tool and a live Cursor model by hand.
 
 For one cold session followed by a normal continuation:
 

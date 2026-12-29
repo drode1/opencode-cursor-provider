@@ -1,7 +1,8 @@
 # Cursor wire / catalog model ids used for pricing coverage checks.
 # Every id here must resolve to a price. There is no unpriced exception.
 # Composer, Grok, and other Fast rows use synthetic `<id>-fast` ids.
-amazon-ergo
+aws-bedrock-ergo-1-0
+aws-bedrock-ergo-1-0-1m
 default
 composer-2.5
 composer-2.5-fast
@@ -26,8 +27,8 @@ claude-opus-4-8-fast
 claude-opus-5
 claude-opus-5-fast
 claude-opus-5-5
-claude-opus-5-5-fast
 claude-opus-5-6
+claude-opus-5-5-fast
 claude-sonnet-4
 claude-sonnet-4-1m
 claude-sonnet-4-5

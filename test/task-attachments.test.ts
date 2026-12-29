@@ -10,6 +10,7 @@ import { sessionManager, type CursorSession, type Frame } from "../src/session.j
 import { sessionFixture } from "./session-fixture.js"
 import { runtimeLayout } from "../src/runtime-files.js"
 import { resetToolRequestsListedSeenForTests } from "../src/parallel-step.js"
+import { canCreateFileName } from "./platform.js"
 
 const tempDirs: string[] = []
 
@@ -205,7 +206,7 @@ describe("Task attachments", () => {
     expect(readResult(writes, 1)).toBeUndefined()
   })
 
-  it.each([" shot.png ", "line\nbreak.png", 'quote"name.png'])("preserves the exact attachment filename %j", async (filename) => {
+  it.each([" shot.png ", "line\nbreak.png", 'quote"name.png'].filter(canCreateFileName))("preserves the exact attachment filename %j", async (filename) => {
     const root = workspace()
     fs.writeFileSync(path.join(root, filename), "secret bytes")
     const { session, parts } = pumpSession([
@@ -246,7 +247,9 @@ describe("Task attachments", () => {
     expect(readResult(writes, 1)?.success.data.length).toBeGreaterThan(0)
     const input = JSON.parse(toolCalls(parts)[0].input)
     expect(input.description).toBe("Inspect terminal")
-    expect(input.prompt).toContain(file)
+    // Attachment paths are listed as JSON strings, so a Windows path's
+    // backslashes appear escaped.
+    expect(input.prompt).toContain(JSON.stringify(file))
   })
 
   it("does not turn a failed attachment stat into a successful placeholder", () => {
@@ -323,7 +326,9 @@ describe("Task attachments", () => {
       exec({ id: 2, subagent_args: { tool_call_id: "t", prompt: "Inspect.", subagent_type: "generalPurpose" } }),
     ], root, [{ name: "task", description: "task" }])
     session.stream.write = () => { throw new Error("write failed") }
-    await run(session, parts)
+    await expect(run(session, parts)).rejects.toMatchObject({
+      code: "CURSOR_RUN_REPLY_FAILED", retryable: false, replaySafe: false,
+    })
     expect(session.closed).toBe(true)
     expect(toolCalls(parts)).toEqual([])
     expect(session.pending.size).toBe(0)

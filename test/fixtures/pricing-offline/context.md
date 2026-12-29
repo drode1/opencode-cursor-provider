@@ -1,54 +1,5 @@
 #### Models
 
-# Amazon Ergo
-
-* Model ID: amazon-ergo
-
-* Context window: 300k
-
-* Max context: 1M
-
-* Provider: Amazon
-
-
-#### Models
-
-# Claude Opus 5.6
-
-* Model ID: claude-opus-5-6
-
-* Context window: 300k
-
-* Max context: 1M
-
-* Provider: Anthropic
-
-
-#### Models
-
-# Claude Sonnet 5.6
-
-* Model ID: claude-sonnet-5-6
-
-* Context window: 300k
-
-* Max context: 1M
-
-* Provider: Anthropic
-
-
-#### Models
-
-# Gemini Helium
-
-* Model ID: gemini-helium
-
-* Context window: 300k
-
-* Max context: 1M
-
-* Provider: Google
-
 # Claude 4.5 Haiku
 
 * Model ID: claude-4-5-haiku
@@ -1350,6 +1301,19 @@ Gemini 4 Neon is a third-party model, so it isn't part of the usage included wit
 
 #### Models
 
+# Gemini Helium
+
+* Model ID: gemini-helium
+
+* Context window: 300k
+
+* Max context: 1M
+
+* Provider: Google
+
+
+#### Models
+
 # GLM 5.3 Flash
 
 * Model ID: glm-5.3-flash
@@ -1899,4 +1863,34 @@ Muse Wonder runs under Grok Build's standard provider terms. See Meta's [zero da
 
 # GPT-6 Sol
 * Context window: 272k
+* Max context: 1M
+
+#### Models
+
+# Amazon Ergo
+
+* Model ID: aws-bedrock-ergo-1-0
+
+* Context window: 300k
+
+* Max context: 1M
+
+#### Models
+
+# Claude Opus 5.6
+
+* Model ID: claude-opus-5-6
+
+* Context window: 300k
+
+* Max context: 1M
+
+#### Models
+
+# Claude Sonnet 5.6
+
+* Model ID: claude-sonnet-5-6
+
+* Context window: 300k
+
 * Max context: 1M

@@ -17,9 +17,6 @@ const file = path.join(out, "package.json")
 const manifest = JSON.parse(fs.readFileSync(file, "utf8"))
 delete manifest.scripts
 delete manifest.devDependencies
-// The desktop host does not support this composer pill.
-fs.rmSync(path.join(out, manifest.exports["./gui-experimental"]))
-delete manifest.exports["./gui-experimental"]
 fs.writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`)
 
 // One file for the server entry makes OpenCode start faster.

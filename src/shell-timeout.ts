@@ -36,6 +36,12 @@ export type CursorShellPolicy = {
    * `background: true`). Skip supervisor wrappers and managed terminals.
    */
   nativeOpenCode2?: boolean
+  /**
+   * A host `shell` call the model made over MCP. Only its background handle is
+   * tracked: no wrapper, and the numeric id stays in the result text because
+   * that text is all the model sees.
+   */
+  mcpShell?: boolean
   /** Advertised terminals dir for synthesizing AwaitShell views on 2.x. */
   terminalsFolder?: string
   /** OpenCode session id for #150 native notice filtering. */
@@ -237,6 +243,9 @@ export function shellPolicyFromMetadata(
   }
   const hardTimeoutMs = finiteNonNegative(metadata.hard_timeout_ms)
   const nativeOpenCode2 = metadata.native_opencode2 === true
+  // The model called the host shell directly over MCP with `background: true`;
+  // its numeric id must still resolve for AwaitShell.
+  const mcpShell = metadata.mcp_shell === true
   const terminalsFolder = typeof metadata.terminals_folder === "string" ? metadata.terminals_folder : undefined
   const sessionKey = typeof metadata.session_key === "string" ? metadata.session_key : undefined
   if (metadata.background_shell_spawn === true) {
@@ -254,7 +263,7 @@ export function shellPolicyFromMetadata(
       ...managed,
     }
   }
-  if (metadata.shell_stream !== true) return undefined
+  if (metadata.shell_stream !== true && !mcpShell) return undefined
   const timeoutMs = finiteNonNegative(metadata.timeout_ms) ?? 30_000
   const timeoutBehavior = finiteNonNegative(metadata.timeout_behavior) ?? 0
   return {
@@ -264,6 +273,7 @@ export function shellPolicyFromMetadata(
     timeoutMs,
     timeoutBehavior,
     ...(nativeOpenCode2 ? { nativeOpenCode2: true } : {}),
+    ...(mcpShell ? { mcpShell: true } : {}),
     ...(terminalsFolder ? { terminalsFolder } : {}),
     ...(sessionKey ? { sessionKey } : {}),
     ...(hardTimeoutMs !== undefined && hardTimeoutMs > 0 ? { hardTimeoutMs } : {}),
@@ -461,7 +471,20 @@ function buildNativeHardDeadlineCommand(policy: CursorShellPolicy, deadlineMs: n
     'cursor_leader=$$',
     "(",
     '  cursor_sleep=""; cursor_stopping=0',
-    '  cursor_stop_sleep() { cursor_stopping=1; if [ -n "$cursor_sleep" ]; then kill -TERM "$cursor_sleep" 2>/dev/null; wait "$cursor_sleep" 2>/dev/null; fi; }',
+    // dash can return from kill while the sleeper is still running. Confirm it
+    // stopped, and kill it if TERM left it alive, before the leader waits.
+    "  cursor_stop_sleep() {",
+    "    cursor_stopping=1",
+    '    if [ -n "$cursor_sleep" ]; then',
+    '      kill -TERM "$cursor_sleep" 2>/dev/null || true',
+    "      cursor_stop_poll=0",
+    '      while [ "$cursor_stop_poll" -lt 20 ] && kill -0 "$cursor_sleep" 2>/dev/null; do',
+    "        cursor_stop_poll=$((cursor_stop_poll + 1))",
+    "      done",
+    '      if kill -0 "$cursor_sleep" 2>/dev/null; then kill -KILL "$cursor_sleep" 2>/dev/null || true; fi',
+    '      wait "$cursor_sleep" 2>/dev/null || true',
+    "    fi",
+    "  }",
     "  trap cursor_stop_sleep TERM HUP INT",
     `  sleep ${deadlineMs / 1000} & cursor_sleep=$!`,
     '  if [ "$cursor_stopping" = 1 ]; then cursor_stop_sleep; exit 0; fi',
@@ -506,10 +529,21 @@ function openCode2WrapPath(options: { preferWrapperCommand?: boolean; deferToShe
   return options.deferToShellHook === true || options.preferWrapperCommand === true
 }
 
+/**
+ * On Windows OpenCode 2.x keeps its own shell, command, timeout and
+ * environment: the deadline adapter is a POSIX script, so nothing here can
+ * enforce Cursor's deadline. The host's timeout is the only one, and it moves
+ * a running command to the background instead of ending it.
+ */
+function hostOwnsDeadline(policy: CursorShellPolicy | undefined): boolean {
+  return policy?.nativeOpenCode2 === true && process.platform === "win32"
+}
+
 function needsShellWrap(
   policy: CursorShellPolicy,
   options: { preferWrapperCommand?: boolean; deferToShellHook?: boolean },
 ): boolean {
+  if (hostOwnsDeadline(policy)) return false
   if (policy.nativeOpenCode2) return openCode2WrapPath(options) && nativeDeadlineMs(policy) !== undefined
   if (policy.backgroundSpawn) return true
   if (policy.timeoutBehavior === CURSOR_TIMEOUT_BACKGROUND) return true
@@ -949,7 +983,8 @@ function hostBackgroundTimeoutMs(text: string, policy?: CursorShellPolicy): numb
 
 /**
  * OpenCode 2.x moved a command to the background. Cancel policies that hit
- * the host deadline become timeouts. Explicit
+ * the host deadline become timeouts, except where the host's deadline is the
+ * only one: that command still runs, so it keeps its job handle. Explicit
  * user / `background: true` moves stay backgrounded — never exit 0.
  */
 function parseHostBackgroundOutcome(
@@ -962,7 +997,8 @@ function parseHostBackgroundOutcome(
   if (!runningMeta && !hasHostBackgroundNotice(output)) return undefined
 
   const timeoutMs = hostBackgroundTimeoutMs(output, policy)
-  if (policy?.timeoutBehavior === CURSOR_TIMEOUT_CANCEL && timeoutMs !== undefined) {
+  const handedOff = hostOwnsDeadline(policy)
+  if (!handedOff && policy?.timeoutBehavior === CURSOR_TIMEOUT_CANCEL && timeoutMs !== undefined) {
     return {
       // Keep host text so the model sees why the call ended; display adds the timeout notice.
       output,
@@ -974,7 +1010,8 @@ function parseHostBackgroundOutcome(
   if (shellId === undefined) return undefined
   const pid = finiteNonNegative(metadata?.pid) ?? 0
   const outputFile = hostBackgroundOutputFile(metadata)
-  const softMs = policy?.timeoutBehavior === CURSOR_TIMEOUT_BACKGROUND ? policy.timeoutMs : 0
+  const softMs = policy?.timeoutBehavior === CURSOR_TIMEOUT_BACKGROUND ? policy.timeoutMs
+    : handedOff ? timeoutMs ?? 0 : 0
   return {
     output,
     outcome: {
@@ -1132,7 +1169,7 @@ export function captureCursorShellResult(
   const hostBackground = parseHostBackgroundOutcome(output, policy, metadata)
   if (hostBackground) {
     remember(outcomes, toolCallId, hostBackground.outcome)
-    if (hostBackground.outcome.kind === "backgrounded" && policy?.nativeOpenCode2) {
+    if (hostBackground.outcome.kind === "backgrounded" && (policy?.nativeOpenCode2 || policy?.mcpShell)) {
       const hostShellId = typeof metadata?.shellID === "string" ? metadata.shellID : undefined
       if (hostShellId && policy.sessionKey) {
         const outcome = hostBackground.outcome

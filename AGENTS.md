@@ -12,6 +12,8 @@ agent protocol. TypeScript ESM; Bun installs/tests; `tsc` builds `dist/`.
 - Support only the latest OpenCode 1.x and 2.x releases. Add no code, tests or
   backlog scope for earlier ones; when a host contract changes, replace the old
   form instead of accepting both.
+- Re-run the full test suite only when material code changes were made since its
+  last full run. Otherwise run only the test files the change affects.
 - Before changing behavior, read the [lessons index](tasks/lessons.md), the general
   lessons, and the relevant host lessons. Merge incident lessons by cause; keep
   current requirements here and dated validation in private run reports.
@@ -38,7 +40,7 @@ agent protocol. TypeScript ESM; Bun installs/tests; `tsc` builds `dist/`.
   import `test/node-tmpdir.mjs` first for the TMPDIR guard.
 - Tests never read the operator's credentials or reach Cursor. `test/preload.ts`
   points the credential store (`XDG_DATA_HOME`) into the run's TMPDIR, clears
-  `OPENCODE_AUTH_CONTENT`, fixes `CURSOR_CLIENT_VERSION`, and refuses every
+  `OPENCODE_AUTH_CONTENT` and `CURSOR_API_KEY`, fixes `CURSOR_CLIENT_VERSION`, and refuses every
   `fetch`, redirect and socket that leaves the machine (`test/network-guard.ts`);
   a test that tries one, or leaves the store pointing elsewhere, fails. Write a
   fake credential, stub `fetch` or serve from localhost, and set a fake `HOME`
@@ -105,7 +107,7 @@ The executable publish surface is `dist/`; rebuild before testing a local
 |-------|--------|
 | Public factory + classic plugin | `src/index.ts`, `src/plugin.ts` |
 | Separate host plugin APIs | `src/plugin-v2.ts`, `src/plugin-opencode2.ts`, `src/opencode2/` |
-| Run lifecycle, continuations, recovery | `src/language-model.ts`, `src/session.ts`, `src/activity.ts` |
+| Run lifecycle, continuations, recovery | `src/language-model.ts`, `src/session.ts`, `src/activity.ts`, `src/replay-safety.ts`, `src/lost-run-calls.ts` |
 | Context, native paths, frozen epochs | `src/context/`, `src/context/epoch.ts` |
 | Wire schemas, tools, persistence | `src/protocol/` |
 | Auth, renewal, discovery, catalog | `src/auth.ts`, `src/auth-renewal.ts`, `src/agent-url.ts`, `src/models.ts`, `src/model-config.ts` |
@@ -113,7 +115,7 @@ The executable publish surface is `dist/`; rebuild before testing a local
 | Pricing, billing, shared plain data | `src/pricing.ts`, `src/pricing-data.ts`, `src/billing.ts`, `src/process-shared.ts` |
 | HTTP/2, proxy, ordered writes | `src/transport/`, `src/stream-write.ts` |
 | Planning, image staging/save | `src/host-agent-mode.ts`, `src/host-plan-file.ts`, `src/image-staging.ts`, `src/image-save.ts` |
-| Plan usage limits (2.x): fetch, shared cache, text, RPC, TUI and desktop display | `src/usage-limits.ts`, `src/usage-fetch.ts`, `src/usage-cache.ts`, `src/usage-format.ts`, `src/usage-feed.ts`, `src/opencode2/usage.ts`, `src/opencode2/usage-rpc.ts`, `src/tui/`, `src/gui/` |
+| Plan usage limits (2.x): fetch, shared cache, text, RPC, TUI and desktop display | `src/usage-limits.ts`, `src/usage-fetch.ts`, `src/usage-cache.ts`, `src/usage-format.ts`, `src/usage-ui.ts`, `src/usage-feed.ts`, `src/opencode2/usage.ts`, `src/opencode2/usage-rpc.ts`, `src/tui/`, `src/gui/` |
 
 Package exports are defined in `package.json`. Root exports `createCursor` and
 classic `CursorPlugin`; `CursorPluginV2` stays off the root. Auxiliary APIs stay
@@ -134,8 +136,8 @@ The **1.18 v2** API and **OpenCode 2.x** are source-incompatible:
   `test/opencode2-conformance.types.ts`.
 - 2.x direct plugin tools need `codemode: false` and an output schema. Todo
   fallbacks are off unless `CURSOR_OPENCODE2_TODOS=1`/`true` and the catalog lacks
-  them. MCP placement changes tool options, preserves explicit server opt-ins,
-  and never rewrites server config or delays startup. Web search uses the native
+  them. Leave MCP registration and placement to OpenCode: the tool editor is
+  shared across providers. Web search uses the native
   permission-gated backend; the public 2.x `ToolContext` cannot request approval.
 - Keep host hook/permission order intact: 1.x `shell.env` follows permission;
   2.x `shell.create.before` preserves the command and shell basename through an
@@ -196,7 +198,10 @@ The **1.18 v2** API and **OpenCode 2.x** are source-incompatible:
   sockets the unref-idle model deliberately drops.
 - Decode Cursor's error title/detail and retry verdict like Cursor CLI: required
   actions, final error codes, `isRetryable: false` and bare `permission_denied`
-  end the turn. Final and auth failures reach both hosts as `APICallError` with
+  end the turn. A failure after the stream opened is an `error` stream part,
+  never a rejected stream: 2.x classifies and stops retrying only from the part.
+  Final and auth failures reach both hosts as `APICallError` with a JSON
+  `responseBody` holding the same sanitized message,
   `x-should-retry: false`, a status below 500 and a message without OpenCode 1.x
   retry triggers (`src/errors.ts`); the Connect code stays on `cause`. A content
   refusal sent as `unauthenticated` is a 400 and never renews the token. A
@@ -233,7 +238,10 @@ The **1.18 v2** API and **OpenCode 2.x** are source-incompatible:
   `skill` and a usable location; never send their content or freeze the list.
 - Prefer `x-opencode-session-id` over affinity fallbacks. A daemon's session
   workspace comes from host request context, not its process cwd. Persisted
-  host-agent/prompt markers must not remint a conversation. Title/summary helpers
+  host-agent/prompt markers must not remint a conversation. OpenCode 2's
+  `session.generate` (`/btw`, warming) reads the sticky conversation and never
+  writes its checkpoint, blobs, provenance, epoch or receipts; its answer keeps
+  all text, unlike a title's. Title/summary helpers
   cannot supersede a held tool Run.
 - Compaction/rebase discards old checkpoints/blobs, transfers stable workspace
   context/comparison state and admits a new baseline. Direct Cursor model
@@ -290,8 +298,13 @@ The **1.18 v2** API and **OpenCode 2.x** are source-incompatible:
   `unsavedResults` in turn provenance until a checkpoint holds it; once its Run
   is gone, the next turn rebuilds from host history and a compaction imports it.
   A turn that ended keeps its conversation (`checkpointIncomplete`), and only a
-  compaction imports. Rebuild late tool results from host history; checkpoint
-  resume would request the tool again. Never replay side effects after the
+  compaction imports. Rebuild late tool results from host history, with the
+  results of every step; checkpoint resume would request the tool again. That
+  includes a result that finished after its Run was lost and reaches the
+  provider before a new user message (`src/lost-run-calls.ts`; process-local,
+  only for close reasons that lose a Run). An interrupted call keeps the
+  checkpoint: 2.x marks its result, or ends a stopped shell's error with a fixed
+  line; the 1.x plugin lists the calls. Never replay side effects after the
   replay barrier or treat EOF as successful `stop`.
 - Retry like Cursor CLI's Run loop: an attempt without its own checkpoint
   resumes the turn's latest eligible one. Delivered tool results and follow-up
@@ -303,14 +316,16 @@ The **1.18 v2** API and **OpenCode 2.x** are source-incompatible:
   after delivered host results may rebase from history only when every observed
   exec has a completed result and no opaque activity occurred. A read the
   provider answered itself (`recordProviderAnswer`) needs none: a host shell's
-  terminal record (AwaitShell polls), a missing target's typed result or the
-  bare-status refusal of a force-background request. A Cursor-run AwaitShell is
-  accounted for only when its started and completed frames strictly match a
-  timed-out wait or a full-length sleep (`cursorWait`). A new
+  terminal record (AwaitShell polls), a missing target's typed result, the
+  bare-status refusal of a force-background request or a write of Cursor's own
+  spilled output (`agent-tools/`). A spill write never claims its call, and a
+  read of the spilled file still refuses: history lacks those bytes. A
+  Cursor-run AwaitShell is accounted for only when its started and completed
+  frames strictly match a timed-out wait or a full-length sleep (`cursorWait`). A new
   file's empty edit read or a Task attachment read needs its call's host result
   instead (`historyCoverage`). Refusals and other answers still need a result,
-  and any answer in the cut attempt stays a barrier. Include all
-  completed tool steps; never resume their earlier checkpoint. Other barriers
+  and any answer in the cut attempt except a spill write stays a barrier.
+  Include all completed tool steps; never resume their earlier checkpoint. Other barriers
   stay final. Cursor's `user_message_appended` echo of the Run's own delivered
   steer or host note (its `message_id` and text, nothing else) stays a stateful
   barrier but is not opaque: decide at rebuild time that the seeded prompt
@@ -322,10 +337,11 @@ The **1.18 v2** API and **OpenCode 2.x** are source-incompatible:
   call id. Results without one can never be acknowledged: Cursor's copies of a
   Run's input images (matched by content hash) need no completion; a generated
   image's write takes its one open GenerateImage call id. Keep every other
-  uncorrelated result waiting. Input images still save through
-  `cursor_image_save`; a name taken by other bytes, on disk, staged or reserved
-  by a save still waiting for permission, moves to the first free
-  `<name>-<hash12>[-<n>]<ext>`, reported in the WriteResult; never overwrite.
+  uncorrelated result waiting. Any open generation protects an unnamed image
+  write from overwrite and early input-copy acknowledgement. Create exclusively,
+  compare file contents only after permission and reauthorize a changed target.
+  Report the path confirmed by the saver through that exec's own destination.
+  Input copies keep their existing staging and early-answer rules otherwise.
 - Cursor CLI fires an input image's copy and ignores its result. Answer it when
   staged; the save step stays `answered` (not owed, no heartbeat, writes
   nothing). A clean close while only answered steps remain, or after their
@@ -344,7 +360,8 @@ The **1.18 v2** API and **OpenCode 2.x** are source-incompatible:
   The reopen is the reachability check; never probe a fixed host. One outage
   shares its 3 h window and growing backoff; a Run that opens ends it.
 - Carry an uncheckpointed request only on its unchanged checkpoint; persist it
-  on failure. Retry equality uses the previous attempt's own live text. New
+  on failure. A message the host compacts before sending waits the same way, on
+  the summary's checkpoint (`unsentRequest`), and the next Run sends it. Retry equality uses the previous attempt's own live text. New
   checkpoints, host Stop and history rebuild drop it; unseeded history must not
   duplicate it. Session caps close only idle Runs, never pumping or held-pending
   Runs.
@@ -395,8 +412,12 @@ The **1.18 v2** API and **OpenCode 2.x** are source-incompatible:
   before asking; Yes starts build, No/dismissal ends the owning turn and keeps
   the plan agent until a new user message, and typed freeform feedback continues
   the same turn in plan mode with that text as the CreatePlan reply. Treat
-  failure as unapproved. Use the advertised host review channel; without one
-  the user switches agents.
+  failure as unapproved. A failed plan-file write keeps its own save error in
+  the Cursor reply, the quiet notice, and a replay of the same tool result,
+  including when a sibling result in the same step already refused execution.
+  A remote close while the plan receipt is being persisted still settles the
+  queued terminal frames. A persist that throws closes the session. Use the
+  advertised host review channel; without one the user switches agents.
 - SwitchMode never spawns a subagent. Apply native primary-agent switches only
   after the owning Run is terminal; lifecycle turns soft-ack without mutating
   mode. A compaction that ends the owning Run applies that turn's permission
@@ -444,9 +465,16 @@ An empty RPC billing cycle is no cycle. One account-keyed snapshot (hash of the 
 shared failure backoff, watched files re-read periodically. Refresh only while a
 client watches. The `./tui` entry imports only host-provided `@opentui/solid`
 and `solid-js`, the RPC definition and transport-free modules. The desktop
-`./gui-experimental` entry is one CommonJS file `bun build` bundles from those
-modules, requiring only the app's `solid-js`; it names the app's registries by
-id and exports a plain definition, never the host SDK.
+`./gui-experimental` entry is a Psychoscript manifest (`dist/gui-experimental/plugin.toml`,
+contract `1.22`, capability `server-rpc`) and one CommonJS bundle (`init.js`)
+built from those transport-free modules, requiring only Desktop's virtual
+`@opencode/plugin` and `@opencode/ui` modules (with no npm dependency on them).
+Its state belongs to one server (`Servers.Current()`), and its RPC names that
+server, the Cursor composer's directory and a timeout.
+`src/usage-ui.ts` holds the one display switch for both clients: only the server
+reads `CURSOR_USAGE_UI`, `/cursor-usage` flips it through the RPC, and a saved
+choice counts only while the variable's value is unchanged. While off, read no
+login and fetch nothing.
 
 ## HARD STOP — release / version bump / tag gate (non-optional)
 

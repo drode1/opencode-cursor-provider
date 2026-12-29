@@ -5,6 +5,7 @@ import { releaseUnstartedTerminal } from "./terminal-runner.js"
 import { CursorProtocolError, type CursorProviderError } from "./errors.js"
 import { StreamWriteDrainError, writeStreamMessage } from "./stream-write.js"
 import { RUNNING_TOOL_CAP_MS, sessionActivity, type SessionActivitySource } from "./activity.js"
+import { rememberLostRunCalls } from "./lost-run-calls.js"
 import { processShared } from "./process-shared.js"
 
 /**
@@ -185,6 +186,21 @@ export type SessionCloseReason =
   | "turn-ended"
   | "initial-write-failed"
 
+/**
+ * Reasons that lose a Run while the host still runs its calls. In the others
+ * the turn ended or never opened, the host stopped it, a newer Run took over
+ * after settling it, or this process is going away with its tools.
+ */
+const LOST_RUN_REASONS: ReadonlySet<SessionCloseReason> = new Set([
+  "hard-cap-expired",
+  "remote-clean-close",
+  "remote-error",
+  "result-write-failed",
+  "ambiguous-partial-write",
+  "heartbeat-write-failed",
+  "reply-write-failed",
+])
+
 export type ContinuationClaim = {
   session: CursorSession
   execId: number
@@ -218,6 +234,8 @@ export type CursorSession = {
   sessionId: string
   /** AgentRunRequest.run_id, for context injections bound to this Run. */
   runId?: string
+  /** Bound to the user action, whose id survives resume Runs. */
+  videoTurn?: { messageId: string; hashes: readonly string[] }
   /**
    * Cursor conversation_id for this Run — used to store/echo
    * conversation_checkpoint_update (CLI parity).
@@ -229,7 +247,7 @@ export type CursorSession = {
   resumeCheckpoint?: Uint8Array
   /** History images `resumeCheckpoint` holds: the Run's own and those sent before it arrived. */
   resumeCheckpointImages?: string[]
-  /** An answered step's result was delivered; the next pump plays what Cursor queued meanwhile. */
+  /** Cursor has the reply (input copy or completed plan operation). The next pump drains its queued frames. */
   answeredContinuation?: boolean
   /**
    * This Run sent a user message or tool result after its last checkpoint:
@@ -250,8 +268,8 @@ export type CursorSession = {
   injections?: RunInjection[]
   /** A delivered plan result refused execution; terminate this Run without continuing. */
   planReviewDeclined?: boolean
-  /** The host completed the CreatePlan write during this turn. */
-  planSaved?: boolean
+  /** Delivered CreatePlan write outcome, separate from approval to implement. */
+  planWrite?: { saved: true } | { saved: false; reason?: string }
   /** Execs delivered by the host, promoted only on a terminal finish. */
   deliveredExecIds?: Set<number>
   /** Fingerprints of host notes already handled beside this Run's tool results. */
@@ -317,6 +335,14 @@ export type CursorSession = {
     createPlanInTurn?: boolean
     switchModeInTurn?: boolean
   }
+  /**
+   * Non-mutating `session.generate` Run (OpenCode 2 `warming` / `/btw`):
+   * may read from the sticky conversation's checkpoint and blobs for prompt-cache
+   * continuity, but must never overwrite its stored checkpoint or blob store.
+   */
+  readOnlyConversation?: boolean
+  /** An isolated title, summary or reduced-catalog helper. Replacements keep its isolation. */
+  sideRun?: boolean
   /** OpenCode session whose own or descendant activity renews tool leases. */
   openCodeSessionId?: string
   /** OpenCode session whose Stop cancels this Run, also for a helper isolated from it. */
@@ -341,6 +367,8 @@ export type CursorSession = {
   toolCatalog?: OpencodeToolDef[]
   /** Configured MCP server ids used to split flattened host tool names. */
   knownMcpServers?: string[]
+  /** The Run's plugin/plugins config entries, replayed on held-Run overlay growth. */
+  configuredPlugins?: { plugin?: unknown[]; plugins?: unknown[] }
   stream: BidiStream
   frames: AsyncIterator<Frame>
   /** An iterator read retained across an idle-guard timeout. */
@@ -498,6 +526,11 @@ export class SessionManager {
   // of continuing the held-open one — the prior entry is stale and superseded.
   private byOpenCodeSessionId = new Map<string, CursorSession>()
   private tombstones = new Map<string, Tombstone>()
+  /**
+   * Helper Runs that asked for a host tool. Bounded by count and not by age: a
+   * host tool may run for hours, and its result must not reach the parent.
+   */
+  private sideRunIds = new Set<string>()
   /** Early-row tool call id → the exec that bound it. Bounded like the tombstones. */
   private toolCallRoutes = new Map<string, { sessionId: string; execId: number }>()
   private readonly now: () => number
@@ -636,7 +669,7 @@ export class SessionManager {
       if (typeof directory === "string") releaseUnstartedTerminal(directory)
       const key = this.key(session.sessionId, execId)
       this.byExecId.delete(key)
-      this.putTombstone(key, "host-interrupted")
+      this.putTombstone(key, "host-interrupted", session)
     }
     session.pending.clear()
     session.deliveredExecIds = undefined
@@ -686,7 +719,7 @@ export class SessionManager {
       if (!pending.bridged && !pending.aborted && !pending.answered) continue
       if (pending.state === "claimed") continue
       const key = this.key(session.sessionId, execId)
-      this.putTombstone(key, "delivered")
+      this.putTombstone(key, "delivered", session)
       session.pending.delete(execId)
       this.byExecId.delete(key)
       settled++
@@ -895,7 +928,7 @@ export class SessionManager {
 
     pending.state = "delivered"
     if (pending.answered) session.answeredContinuation = true
-    this.putTombstone(key, "delivered")
+    this.putTombstone(key, "delivered", session)
     ;(session.deliveredExecIds ??= new Set()).add(execId)
     session.pending.delete(execId)
     this.byExecId.delete(key)
@@ -917,7 +950,7 @@ export class SessionManager {
     for (const execId of session.deliveredExecIds) {
       const key = this.key(session.sessionId, execId)
       if (this.getTombstone(key)?.reason === "delivered") {
-        this.putTombstone(key, "delivered", settled)
+        this.putTombstone(key, "delivered", session, settled)
       }
     }
     session.deliveredExecIds = undefined
@@ -929,6 +962,11 @@ export class SessionManager {
   ): SettledToolTurn | undefined {
     const settled = this.getTombstone(this.key(result.sessionId, result.execId))?.settled
     return settled && settled.hostSessionId === hostSessionId ? settled : undefined
+  }
+
+  /** A delayed result must rebuild the helper that requested it, even after its stream closed. */
+  wasSideRun(result: { sessionId: string }): boolean {
+    return this.sideRunIds.has(result.sessionId)
   }
 
   /** Find the live session awaiting one of the given exec ids. */
@@ -946,7 +984,7 @@ export class SessionManager {
     const s = this.byExecId.get(k)
     if (s) {
       s.pending.delete(execId)
-      this.putTombstone(k, "delivered")
+      this.putTombstone(k, "delivered", s)
       this.scheduleHardDeadline(s)
     }
     this.byExecId.delete(k)
@@ -982,11 +1020,9 @@ export class SessionManager {
   }
 
   /**
-   * Cursor can finish its turn and close the Run cleanly while the host still
-   * runs steps whose replies Cursor already has (copies of input images, which
-   * Cursor never waits for). Its last frames are queued for the next pump, so
-   * keep the Run: the step's result then plays them instead of rebuilding a Run
-   * from host history, which would send the images again.
+   * Cursor can close the Run cleanly while the host finishes an input copy
+   * or clears a plan receipt after replying. Keep its final frames for the
+   * next pump so the host need not rebuild the Run and repeat the work.
    */
   private holdsOnlyAnsweredWork(session: CursorSession): boolean {
     if (session.hostInterrupted) return false
@@ -1074,12 +1110,18 @@ export class SessionManager {
     session.terminalUnsubscribe?.()
     session.terminalUnsubscribe = null
     session.deferredTerminalReason = null
+    if (session.openCodeSessionId && !session.readOnlyConversation && LOST_RUN_REASONS.has(reason)) {
+      // Calls Cursor still waited for. The host runs them on, so their results miss every checkpoint.
+      const owed = [...session.pending].filter(([, pending]) => !pending.bridged && !pending.answered && !pending.aborted)
+      rememberLostRunCalls(session.openCodeSessionId, session.conversationId,
+        owed.map(([id]) => this.key(session.sessionId, id)))
+    }
     for (const [id, pending] of session.pending) {
       const directory = pending.resultMetadata?.managed_job_directory
       if (typeof directory === "string") releaseUnstartedTerminal(directory)
       const key = this.key(session.sessionId, id)
       this.byExecId.delete(key)
-      if (this.isTerminalReason(reason)) this.putTombstone(key, reason)
+      if (this.isTerminalReason(reason)) this.putTombstone(key, reason, session)
     }
     session.pending.clear()
     session.deliveredExecIds = undefined
@@ -1254,8 +1296,16 @@ export class SessionManager {
   private putTombstone(
     key: string,
     reason: ContinuationTerminalReason | "delivered",
+    session: CursorSession,
     settled?: Tombstone["settled"],
   ): void {
+    if (session.sideRun) {
+      this.sideRunIds.delete(session.sessionId)
+      this.sideRunIds.add(session.sessionId)
+      while (this.sideRunIds.size > this.tombstoneLimit) {
+        this.sideRunIds.delete(this.sideRunIds.values().next().value!)
+      }
+    }
     this.tombstones.delete(key)
     this.tombstones.set(key, {
       reason,

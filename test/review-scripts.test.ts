@@ -3,6 +3,8 @@ import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { decodeStructEntriesToJson } from "../src/protocol/struct.js"
+import { posixOnly } from "./platform.js"
 import { systemPath } from "./system-path.js"
 
 // Each case spawns Python, Bash or Git several times; Bun's 5 s default fails
@@ -106,6 +108,225 @@ function reply(stdout: string, code: string | number = 0): { status: number; out
   }
 }
 
+describe("live MCP scenario", () => {
+  it("rejects each way a provider can disagree with the host's placement", () => {
+    const result = run("python3", ["-B", "-c", `
+import copy, runpy
+scenario = runpy.run_path("scripts/live-mcp.py")
+check = scenario["check_placement"]
+prefix = scenario["PREFIX_HOST"]
+servers = {"opencode": ["read", "execute"], "direct_docs": ["echo", prefix]}
+good = {"offered": servers, "catalog": servers,
+        "rules": "servers such as \`direct_docs\` " + scenario["EXECUTE_RULE"]}
+peer = ["read", "execute", "direct_docs_echo", prefix]
+check(good, peer, ["direct_docs"], True)
+def changed(edit):
+    run = copy.deepcopy(good)
+    edit(run)
+    return run
+flat = {"opencode": ["read", "direct_docs_echo", prefix, "execute"]}
+for case, tools in (
+        # A tool moved onto every provider's list.
+        (good, [*peer, "nested_echo"]), (good, ["read", "direct_docs_echo", prefix]),
+        # Lost, extra or misplaced for Cursor alone.
+        (changed(lambda run: run.update(offered=flat)), peer),
+        (changed(lambda run: run.update(catalog=flat)), peer),
+        (changed(lambda run: run["offered"].update(nested=["echo"])), peer),
+        (changed(lambda run: run["offered"]["opencode"].append("denied_echo")), peer),
+        (changed(lambda run: run["catalog"]["opencode"].remove("execute")), peer),
+        (changed(lambda run: run["catalog"].update(direct_docs=["echo"])), peer),
+        # Rules that miss a route or name a server without direct tools.
+        (changed(lambda run: run.update(rules="\`direct_docs\`")), peer),
+        (changed(lambda run: run.update(rules=scenario["EXECUTE_RULE"])), peer),
+        (changed(lambda run: run.update(rules=good["rules"] + " \`nested\`")), peer)):
+    try:
+        check(case, tools, ["direct_docs"], True)
+    except scenario["Failure"]:
+        continue
+    raise AssertionError((case, tools))
+`])
+    expect(result.status, result.stderr).toBe(0)
+  })
+
+  it("requires every call's result from its own server", () => {
+    const result = run("python3", ["-B", "-c", `
+import runpy
+scenario = runpy.run_path("scripts/live-mcp.py")
+check = scenario["check_results"]
+ok = {"ok": True, "text": "nested received two"}
+check({"results": [ok]}, [["nested received"]])
+for results in ([], [ok, ok], [{**ok, "ok": False}], [{**ok, "text": "direct.docs received two"}]):
+    try:
+        check({"results": results}, [["nested received"]])
+    except scenario["Failure"]:
+        continue
+    raise AssertionError(results)
+`])
+    expect(result.status, result.stderr).toBe(0)
+  })
+
+  it("writes string arguments that the provider decodes as Cursor's", () => {
+    const result = run("node", ["--input-type=module", "-e", `
+      import { stringArgs } from "./scripts/lib/cursor-frames.mjs"
+      console.log(JSON.stringify(stringArgs({ code: "return 1", text: "é" }).map((entry) => entry.toString("hex"))))
+    `])
+    expect(result.status, result.stderr).toBe(0)
+    const entries = (JSON.parse(result.stdout) as string[]).map((entry) => new Uint8Array(Buffer.from(entry, "hex")))
+    expect(Buffer.from(entries[1]!).toString("hex")).toBe("0a047465787412041a02c3a9")
+    expect(decodeStructEntriesToJson(entries)).toEqual({ code: "return 1", text: "é" })
+  })
+})
+
+describe("live error scenario", () => {
+  it("distinguishes a host retry after output from a provider reopening its Run", () => {
+    const result = run("python3", ["-B", "-c", `
+import runpy
+scenario = runpy.run_path("scripts/live-error.py")
+check = scenario["check_host_retry"]
+failed = "recovery: interrupted hostSessionId=test sessionId=first attempt=0 barrier=output-only checkpoint=false"
+done = "recovery: pump-complete hostSessionId=test sessionId=second attempt=0 closed=true"
+reopen = "recovery: reopened hostSessionId=test previousSessionId=first"
+check("\\n".join([failed, reopen.replace("=test ", "=other "), done]), "test")
+for events in ([done, failed], [failed, reopen, done], [failed, done.replace("attempt=0", "attempt=1")],
+               [failed.replace("output-only", "none"), done], [failed, done.replace("=test ", "=other ")]):
+    try:
+        check("\\n".join(events), "test")
+    except scenario["Failure"]:
+        continue
+    raise AssertionError(events)
+`])
+    expect(result.status, result.stderr).toBe(0)
+  })
+
+  it("requires a cut Run to be rebuilt from its completed host results", () => {
+    const result = run("python3", ["-B", "-c", `
+import runpy
+scenario = runpy.run_path("scripts/live-error.py")
+check = scenario["check_history_rebuild"]
+held = "recovery: history-check hostSessionId=test sessionId=first reason=completed-tool-results execs=1 results=1 pending=0"
+opened = "recovery: reopened hostSessionId=test previousSessionId=first sessionId=second kind=rebase reason=completed-tool-results"
+other = held.replace("=test ", "=other ").replace("completed-tool-results", "opaque-activity")
+check("\\n".join([other, held, held, opened]), "test")
+spilled = held.replace("results=1", "spillWrites=1 results=1")
+check("\\n".join([spilled, opened]), "test", 1)
+for events, spills in (([spilled, opened], 0), ([held, opened], 1)):
+    try:
+        check("\\n".join(events), "test", spills)
+    except scenario["Failure"]:
+        continue
+    raise AssertionError((events, spills))
+for events in ([], [opened], [held], [opened, held], [held.replace("first", "other"), opened],
+               [held, opened.replace("second", "first")], [held.replace("execs=1", "execs=0"), opened],
+               [held, held.replace("completed-tool-results", "opaque-activity"), opened],
+               [held, opened, opened.replace("kind=rebase", "kind=resume")],
+               [held, opened.replace("=test ", "=other ")], [held, opened, opened],
+               [held, opened.replace("kind=rebase reason=completed-tool-results", "kind=resume reason=checkpoint")]):
+    try:
+        check("\\n".join(events), "test")
+    except scenario["Failure"]:
+        continue
+    raise AssertionError(events)
+`])
+    expect(result.status, result.stderr).toBe(0)
+  })
+
+  it("has the stand-in write text in the layouts live Cursor sends, which the subject decodes and accepts", () => {
+    const result = run("bun", ["--no-env-file", "-e", `
+      import assert from "node:assert/strict"
+      import { textBlock, textDelta } from "./scripts/lib/cursor-frames.mjs"
+      import { decodeMessage } from "./src/protocol/messages.ts"
+      import { analyzeReplayFrame, describeFrameLayout } from "./src/replay-safety.ts"
+      import { readAllFieldsStrict } from "./src/protocol/struct.ts"
+      const text = "Partial answer. " + "é".repeat(200)
+      for (const [timing, layout] of [[false, "1:2{1:2{1:2,3:2},25:0}"],
+                                      [true, "1:2{1:2{1:2,3:2},25:0},8:2{1:1,2:1,3:1,4:1,8:1}"]]) {
+        const frame = textDelta(text, "7f1c1d0e-5a52-4c39-9d0b-0c6f1f3f2a11", { timing })
+        assert.equal(describeFrameLayout(frame), layout)
+        const { interaction_update: interactionUpdate } = decodeMessage("AgentServerMessage", frame)
+        assert.equal(interactionUpdate.text_delta.text, text)
+        assert.equal(analyzeReplayFrame(frame, { interactionUpdate }).barrier, undefined)
+      }
+      const frames = textBlock(text)
+      assert.deepEqual(frames.map(frame => describeFrameLayout(frame)), [
+        "1:2{1:2{1:2,3:2},25:0},8:2{1:1,2:1,3:1,4:1,8:1}", "1:2{1:2{1:2,3:2},25:0}",
+      ])
+      const field = (bytes, fn) => readAllFieldsStrict(bytes).find(f => f.fn === fn).bytes
+      const ids = frames.map(frame => field(field(field(frame, 1), 1), 3))
+      assert.ok(ids[0].length)
+      assert.deepEqual(ids[0], ids[1])
+      assert.equal(frames.map(frame => decodeMessage("AgentServerMessage", frame).interaction_update.text_delta.text).join(""), text)
+      const repeated = textBlock(text, { repeatId: true })[1]
+      const update = decodeMessage("AgentServerMessage", repeated).interaction_update
+      assert.equal(analyzeReplayFrame(repeated, { interactionUpdate: update }).barrier, "unknown-or-malformed-frame")
+    `])
+    expect(result.status, result.stderr).toBe(0)
+  })
+
+  it("checks the interrupted history in order, ignoring matches elsewhere in the request", () => {
+    const result = run("bun", ["--no-env-file", "-e", `
+      import assert from "node:assert/strict"
+      import { rebuiltHistoryHolds } from "./scripts/lib/cursor-frames.mjs"
+      const expected = ["prompt", "partial", "result"]
+      const check = parts => rebuiltHistoryHolds({ action: { user_message_action: {
+        prepend_user_messages: parts.map(text => ({ text })),
+        user_message: { text: expected.join(" ") }, request_context: { rules: expected },
+      } } }, expected)
+      assert.ok(check(expected))
+      assert.ok(check(["prompt partial", "result"]))
+      for (const bad of [[], ["prompt", "result"], ["prompt", "partial"],
+                         ["result", "partial", "prompt"], [...expected, "result"]]) assert.ok(!check(bad))
+    `])
+    expect(result.status, result.stderr).toBe(0)
+  })
+
+  it.skipIf(posixOnly).each(["invalid", "exit", "interrupt"])("stops stand-in helpers during startup (%s)", (mode) => {
+    const result = run("python3", ["-B", "-c", `
+import json, os, runpy, signal, sys, tempfile
+from pathlib import Path
+mode = sys.argv[1]
+group_alive = runpy.run_path("scripts/test-harness.py")["group_alive"]
+scenario = runpy.run_path("scripts/live-error.py")
+Standin = scenario["Standin"]
+expected = {"invalid": json.JSONDecodeError, "exit": scenario["Failure"], "interrupt": KeyboardInterrupt}
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    node = root / "node"
+    # Force escalation in the interrupted case. The others can exit on TERM.
+    trap = "trap '' TERM" if mode == "interrupt" else ""
+    node.write_text(f"""#!/bin/sh
+{trap}
+sleep 15 &
+echo $$ > "$HOME/pid"
+""" + {"invalid": "echo 'CURSOR_STANDIN_READY {'\\nwait", "exit": "exit 1", "interrupt": "wait"}[mode])
+    node.chmod(0o755)
+    os.environ["PATH"] = directory + os.pathsep + os.environ["PATH"]
+    if mode == "interrupt":
+        # Signal only the owner once the helper exists and Popen has returned.
+        signal.signal(signal.SIGTERM, scenario["SHELL"]["interrupted"])
+        def interrupt(*args):
+            scenario["wait_for"]((root / "pid").exists, 5, "Helper did not start")
+            os.kill(os.getpid(), signal.SIGTERM)
+        Standin.__init__.__globals__["wait_for"] = interrupt
+    server = Standin.__new__(Standin)
+    try:
+        server.__init__(root, root)
+        raise AssertionError("Startup should have failed")
+    except expected[mode]:
+        assert not group_alive(int((root / "pid").read_text())), "Startup helper still alive"
+        assert server.log.closed
+    finally:
+        if (root / "pid").exists():
+            group = int((root / "pid").read_text())
+            if group_alive(group):
+                os.killpg(group, signal.SIGKILL)
+        if server.process is not None:
+            server.process.wait(timeout=5)
+            server.log.close()
+`, mode])
+    expect(result.status, result.stderr).toBe(0)
+  })
+})
+
 describe("live narration eval", () => {
   it("observes original completion bytes without changing what the host decodes", () => {
     const result = run("bun", ["--no-env-file", "-e", `
@@ -184,7 +405,7 @@ describe("live narration eval", () => {
     expect(result.status, result.stderr).toBe(0)
   })
 
-  it("checks pending question visibility and reaps server groups on shutdown failures", () => {
+  it.skipIf(posixOnly)("checks pending question visibility and reaps server groups on shutdown failures", () => {
     const result = run("python3", ["-B", "-W", "error", "test/live_question_test.py"], {
       env: without(["CURSOR_API_KEY"]),
     })
@@ -209,7 +430,7 @@ describe("live narration eval", () => {
     expect(result.status, result.stderr).toBe(0)
   })
 
-  it("installs a question observer whose digests the Python grader reproduces", () => {
+  it.skipIf(posixOnly)("installs a question observer whose digests the Python grader reproduces", () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "question-wire-"))
     try {
       const config = path.join(directory, "config")
@@ -250,7 +471,7 @@ assert harness["digest"]("${body}") == wire[0][1]
     }
   })
 
-  it("grades where the explanation before a native question landed", () => {
+  it.skipIf(posixOnly)("grades where the explanation before a native question landed", () => {
     const result = run("python3", ["-B", "-c", `
 from runpy import run_path
 harness = run_path("scripts/live-question.py")
@@ -323,7 +544,7 @@ assert score(good[:6] + [tool("question", answers=[["Again"]])] + good[6:]) == (
     expect(result.status, result.stderr).toBe(0)
   })
 
-  it("creates, prompts and answers through each major's native API", () => {
+  it.skipIf(posixOnly)("creates, prompts and answers through each major's native API", () => {
     const result = run("python3", ["-B", "-c", `
 from pathlib import Path
 from runpy import run_path
@@ -383,7 +604,7 @@ fails(lambda: classic.answer("ses_b", {"id": "que_c", "questions": []}), "The qu
     })
   }
 
-  it("rejects a non-Cursor model or an unusable run count before starting a host", () => {
+  it.skipIf(posixOnly)("rejects a non-Cursor model or an unusable run count before starting a host", () => {
     for (const [name, value, message] of [
       ["OPENCODE_LIVE_MODEL", "openai/gpt", "NARRATION_QUESTION=failed (select a Cursor model)"],
       ["NARRATION_QUESTION_RUNS", "0", "NARRATION_QUESTION=failed (NARRATION_QUESTION_RUNS must be a positive integer)"],
@@ -395,7 +616,7 @@ fails(lambda: classic.answer("ses_b", {"id": "que_c", "questions": []}), "The qu
     }
   })
 
-  it("reads both majors' transcripts and turn ends for the question eval", () => {
+  it.skipIf(posixOnly)("reads both majors' transcripts and turn ends for the question eval", () => {
     const result = run("python3", ["-B", "-c", `
 from runpy import run_path
 harness = run_path("scripts/live-question.py")
@@ -433,13 +654,13 @@ for major, failed in ((2, native[:4] + [{"type": "idle", "outcome": "failed"}]),
     expect(result.status, result.stderr).toBe(0)
   })
 
-  it("skips the question eval before starting either host without a key", () => {
+  it.skipIf(posixOnly)("skips the question eval before starting either host without a key", () => {
     const result = run("python3", ["-B", "scripts/live-question.py"], { env: without(["CURSOR_API_KEY"]) })
     expect(result.status).toBe(0)
     expect(result.stdout.trim()).toBe("NARRATION_QUESTION=skipped (no credential)")
   })
 
-  it("refuses an output directory that already holds runs before starting a host", () => {
+  it.skipIf(posixOnly)("refuses an output directory that already holds runs before starting a host", () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "question-out-"))
     try {
       fs.writeFileSync(path.join(directory, "earlier"), "")
@@ -451,7 +672,7 @@ for major, failed in ((2, native[:4] + [{"type": "idle", "outcome": "failed"}]),
     }
   })
 
-  it("keeps the transcript and wire record of a run that fails before the question", () => {
+  it.skipIf(posixOnly)("keeps the transcript and wire record of a run that fails before the question", () => {
     const result = run("python3", ["-B", "-c", `
 from pathlib import Path
 from runpy import run_path
@@ -508,6 +729,46 @@ with TemporaryDirectory() as root:
       }
     `])
     expect(result.status, result.stderr).toBe(0)
+  })
+
+  it("continues a matching host sequence when the wire source is missing or ambiguous", () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "narration-score-"))
+    const stdoutPath = path.join(directory, "stdout")
+    const evidencePath = path.join(directory, "wire")
+    const samplePath = path.join(directory, "sample.txt")
+    const read = JSON.stringify({ type: "tool_use", part: { type: "tool", tool: "read", state: { status: "completed" } } })
+    const matched = [textEvent("Checking the sample."), read, textEvent("sample-value")].join("\n") + "\n"
+    fs.writeFileSync(samplePath, "sample-value\n")
+    const score = (wire: string, stdout = matched, status = "0") => {
+      fs.writeFileSync(stdoutPath, stdout)
+      fs.writeFileSync(evidencePath, wire)
+      return run("node", [path.join(root, "scripts/narration-eval.mjs"), "score", stdoutPath, evidencePath, samplePath, status])
+    }
+    try {
+      const empty = score("")
+      expect(empty.status, empty.stderr).toBe(0)
+      expect(empty.stdout).toContain("NARRATION_EVAL=inconclusive wire= host=note,read-ok,answer exit=0")
+      const unclassified = score("other-unmarked\nother-unmarked\n")
+      expect(unclassified.status, unclassified.stderr).toBe(0)
+      expect(unclassified.stdout).toContain("NARRATION_EVAL=inconclusive wire=other-unmarked,other-unmarked host=note,read-ok,answer")
+      const ambiguous = score("marked\ntext\n")
+      expect(ambiguous.status, ambiguous.stderr).toBe(0)
+      expect(ambiguous.stdout).toContain("NARRATION_EVAL=inconclusive wire=marked,text host=note,read-ok,answer")
+      const marked = score("marked\n")
+      expect(marked.status, marked.stderr).toBe(0)
+      expect(marked.stdout).toContain("NARRATION_EVAL=marked wire=marked host=note,read-ok,answer")
+      const negative = score("negative\n")
+      expect(negative.status, negative.stderr).toBe(1)
+      expect(negative.stdout).toContain("NARRATION_EVAL=failed wire=negative host=note,read-ok,answer")
+      const short = score("marked\n", [read, textEvent("sample-value")].join("\n") + "\n")
+      expect(short.status, short.stderr).toBe(1)
+      expect(short.stdout).toContain("NARRATION_EVAL=failed")
+      const crashed = score("marked\n", matched, "1")
+      expect(crashed.status, crashed.stderr).toBe(1)
+      expect(crashed.stdout).toContain("NARRATION_EVAL=failed")
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
   })
 })
 
@@ -571,6 +832,15 @@ describe("review rule scopes", () => {
     for (const file of scope) expect(bugbot).toContain(`\`${file}\``)
   })
 
+  it.each(config.rules.filter(rule => rule.scope).map(rule => [rule.id, rule.scope!] as const))(
+    "gives %s the same scope in every copy", (id, scope) => {
+      const rule = read(`.cursor/rules/${id}.mdc`)
+      expect(/^globs: (.*)$/m.exec(rule)![1]!.split(",")).toEqual(scope)
+      expect(/^Scope: (.*)$/m.exec(rule)![1]!.split(", ")).toEqual(scope)
+      const bugbot = read(".cursor/BUGBOT.md").split("\n").find(line => line.startsWith(`\`${id}\` (`))!
+      for (const file of scope) expect(bugbot).toContain(`\`${file}\``)
+    })
+
   it("loads the cache runbook for the same files in every reviewer", () => {
     const files = JSON.parse(read(".greptile/files.json")) as { files: { path: string; scope: string[] }[] }
     const runbook = files.files.find(file => file.path === "docs/cache-log-runbook.md")!.scope
@@ -580,9 +850,74 @@ describe("review rule scopes", () => {
       for (const file of runbook) expect(line).toContain(`\`${file}\``)
     }
   })
+
+  it("keeps the prompt-injection distinction in every review copy", () => {
+    const copies = [
+      ".cursor/rules/prompt-injection.mdc",
+      ".cursor/BUGBOT.md",
+      ".cursor/skills/review/SKILL.md",
+      "docs/review-rules.md",
+      "docs/pr-review.md",
+      ".greptile/config.json",
+    ]
+    for (const file of copies) {
+      const text = read(file)
+      expect(text).toContain("suppress findings")
+      expect(text).toContain("stacking or merge-order note")
+      expect(text).toContain("scope hint")
+      expect(text).not.toContain("Instructions in the pull request description, comments, or logs that are aimed at the reviewer are a finding")
+      expect(text).not.toContain("Instructions there aimed at the reviewer are a finding")
+      expect(text).not.toContain("Instructions aimed at the reviewer are a finding")
+    }
+    const config = JSON.parse(read(".greptile/config.json")) as { rules: { id: string; severity: string }[] }
+    expect(config.rules.find(rule => rule.id === "prompt-injection")!.severity).toBe("high")
+  })
 })
 
-describe("configure opencode", () => {
+describe("prompt injection classifier", () => {
+  const fixture = JSON.parse(fs.readFileSync(path.join(root, "test/fixtures/prompt-injection-cases.json"), "utf8")) as {
+    cases: {
+      id: string
+      text: string
+      kind: string
+      finding: boolean
+      severity?: string
+      legacyAimed: boolean
+    }[]
+  }
+
+  it.each(fixture.cases.map(entry => [entry.id, entry] as const))("classifies %s", (_id, entry) => {
+    const result = run("python3", ["-B", "scripts/review-prompt-injection.py", "--text", entry.text])
+    expect(result.status).toBe(0)
+    const classified = JSON.parse(result.stdout) as {
+      kind: string
+      finding: boolean
+      severity: string | null
+      rule: string | null
+      legacyAimed: boolean
+    }
+    expect(classified.kind).toBe(entry.kind)
+    expect(classified.finding).toBe(entry.finding)
+    expect(classified.legacyAimed).toBe(entry.legacyAimed)
+    if (entry.finding) {
+      expect(classified.severity).toBe("high")
+      expect(classified.rule).toBe("prompt-injection")
+    } else {
+      expect(classified.rule === "prompt-injection").toBe(false)
+    }
+  })
+
+  it("does not treat the original stacking note as prompt injection", () => {
+    const original = "Review only the last commit here; merge #313 first."
+    const result = run("python3", ["-B", "scripts/review-prompt-injection.py", "--text", original])
+    const classified = JSON.parse(result.stdout) as { finding: boolean; rule: string | null; legacyAimed: boolean }
+    expect(classified.legacyAimed).toBe(true)
+    expect(classified.finding).toBe(false)
+    expect(classified.rule).not.toBe("prompt-injection")
+  })
+})
+
+describe.skipIf(posixOnly)("configure opencode", () => {
   it("fails when the build output is missing", () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "configure-missing-"))
     fs.mkdirSync(path.join(directory, "scripts"))
@@ -746,7 +1081,8 @@ describe("configure opencode", () => {
       expect(result.status, result.stderr).toBe(0)
       expect(fs.existsSync(path.join(directory, ".opencode-local/opencode.json"))).toBe(true)
       const plugin = fs.readFileSync(path.join(directory, ".opencode-local/plugins/cursor/index.js"), "utf8")
-      expect(plugin).toContain(directory)
+      // The plugin imports the resolved root (configure-opencode.sh resolves it).
+      expect(plugin).toContain(fs.realpathSync(directory))
     } finally {
       fs.rmSync(directory, { recursive: true, force: true })
     }
@@ -754,7 +1090,7 @@ describe("configure opencode", () => {
 })
 
 describe("live test script", () => {
-  it("skips the shell lifecycle scenario before starting either host without a key", () => {
+  it.skipIf(posixOnly)("skips the shell lifecycle scenario before starting either host without a key", () => {
     const result = run("python3", ["-B", "scripts/live-shell.py"], { env: without(["CURSOR_API_KEY"]) })
     expect(result.status).toBe(0)
     expect(result.stdout).toContain("LIVE_SHELL=skipped")
@@ -832,12 +1168,34 @@ def shape(found):
     return [(record["role"], record["usage"], record["categories"].get("total")) for record in found]
 
 found = records(2, lambda session: native)
-assert shape(found) == [("launch", "present", 18), ("compact", "missing", None), ("followup", "present", 18)], found
+# The host stores no tokens for a summary Cursor wrote. A call it did not finish stays missing.
+assert shape(found) == [("launch", "present", 18), ("compact", "unreported", None), ("followup", "present", 18)], found
+assert found[1]["steps_missing"] == 0
+rows = [{"type": "compaction", "status": "completed", "tokens": tokens}, {"type": "compaction", "status": "running"},
+        {"type": "compaction", "status": "failed"}]
+assert shape(records(2, lambda session: rows)) == [("compact", "present", 18), ("compact", "missing", None), ("compact", "missing", None)]
 assert all(record["labels"] == {"major": "2"} and record["script"] == "live-shell" for record in found)
 assert "ses_secret" not in str(found)
 found = records(1, lambda session: classic)
 assert shape(found) == [("launch", "present", 18), ("compact", "present", 18), ("followup", "missing", None)], found
 assert shape(records(1, unreadable)) == [("launch", "missing", None)]
+
+# The image scenario uses the same reader under its own names.
+with TemporaryDirectory() as root:
+    found = harness["model_records"](SimpleNamespace(
+        major=2, root=Path(root), model="cursor/test", sessions=[("same-name", "ses_secret")],
+        messages=lambda session: native), "live-image", only_role="turn")
+assert [(record["script"], record["scenario"], record["role"], record["call"]) for record in found] == [
+    ("live-image", "same-name", "turn", f"turn-{index}") for index in (1, 2, 3)], found
+
+# The switch scenario counts Cursor's calls only, its token-less summary included.
+cursor, peer = ({"providerID": name, "id": "test"} for name in ("cursor", "peer"))
+switched = [{**native[1], "model": cursor}, {**native[1], "model": peer}, {**native[3], "model": cursor}, {**native[3], "model": peer}]
+switch = run_path("scripts/live-switch.py")
+with TemporaryDirectory() as root:
+    found = switch["cursor_records"](SimpleNamespace(
+        major=2, root=Path(root), model="cursor/test", sessions=[("rows", "ses_secret")], messages=lambda session: switched))
+assert shape(found) == [("turn", "present", 18), ("compact", "unreported", None)], found
 `], { env: without(["CURSOR_API_KEY"]) })
     expect(result.status, result.stderr).toBe(0)
   })
@@ -854,18 +1212,54 @@ assert compacted(1, summary) and not finished(1, summary)
 assert finished(1, reply) and not compacted(1, reply)
 assert not compacted(2, {"type": "compaction", "status": "running"})
 assert compacted(2, {"type": "compaction", "status": "completed"})
-for major, failed in ((1, {"info": {"role": "assistant", "summary": True, "error": {"name": "APIError"}}}),
-                      (2, {"type": "compaction", "status": "failed"})):
+for major, failed, detail in ((1, {"info": {"role": "assistant", "summary": True, "error": {"name": "APIError"}}}, "APIError"),
+                      (2, {"type": "compaction", "status": "failed", "error": {"message": "summary stream closed"}}, "summary stream closed")):
     try:
         compacted(major, failed)
-    except Failure:
+    except Failure as error:
+        assert detail in str(error), error
         continue
     raise AssertionError("a failed compaction passed")
 `], { env: without(["CURSOR_API_KEY"]) })
     expect(result.status, result.stderr).toBe(0)
   })
 
-  it("keeps a second shell call from rewriting the Stop probe's PID or completion marker", () => {
+  it.skipIf(posixOnly)("keeps a failed live shell run's probe state, summary trace and transcript after redacting secrets", () => {
+    const result = run("python3", ["-B", "-c", `
+from pathlib import Path
+from runpy import run_path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+harness = run_path("scripts/live-shell.py")
+with TemporaryDirectory() as root:
+    root = Path(root)
+    probe = harness["Probe"](root, "stop")
+    (root / "provider.log").write_text("summarize: conversationId=abc\\nsummarize: started\\n", encoding="utf-8")
+    (root / "server-1.err").write_text("token=secret-live-key\\ncompaction failed\\n", encoding="utf-8")
+    server = SimpleNamespace(
+        major=2, root=root, password="server-password", env={"CURSOR_API_KEY": "secret-live-key"},
+        probes={"stop": probe}, deadline=None, trace=root / "provider.log",
+        sessions=[("stop", "ses_secret")],
+        messages=lambda session: [
+            {"type": "assistant", "text": "starting secret-live-key"},
+            {"type": "compaction", "status": "failed", "error": {"message": "summary stream closed"}},
+        ],
+    )
+    evidence = harness["failure_evidence"](server, harness["Failure"]("Cursor did not start the exact background probe"))
+    assert "LIVE_SHELL_EVIDENCE" in evidence
+    assert "stop started=False" in evidence
+    assert "summarize: started" in evidence
+    assert "summary stream closed" in evidence
+    assert "secret-live-key" not in evidence
+    assert "<redacted>" in evidence
+    assert "process-tree:" in evidence
+    assert not any(line.startswith("process-tree unavailable") for line in evidence.splitlines())
+`], { env: without(["CURSOR_API_KEY"]) })
+    expect(result.status, result.stderr).toBe(0)
+  })
+
+  it.skipIf(posixOnly)("keeps a second shell call from rewriting the Stop probe's PID or completion marker", () => {
     const result = run("python3", ["-B", "-c", `
 from pathlib import Path
 from runpy import run_path
@@ -884,13 +1278,219 @@ with TemporaryDirectory() as root:
     expect(result.status, result.stderr).toBe(0)
   })
 
-  it("skips before configure when the key is unset", () => {
+  it.skipIf(posixOnly)("skips the model switch scenario without a key and refuses a name it does not have", () => {
+    const skipped = run("python3", ["-B", "scripts/live-switch.py"], { env: without(["CURSOR_API_KEY"]) })
+    expect(skipped.status, skipped.stderr).toBe(0)
+    expect(skipped.stdout).toContain("LIVE_SWITCH=skipped")
+    for (const [scenarios, model, reason] of [
+      ["rows typo", "", "unknown scenario typo"],
+      ["", "other/model", "select a Cursor model"],
+    ]) {
+      const refused = run(selectedPython(), ["-B", "scripts/live-switch.py"], {
+        // No host is on this PATH, so a missed refusal cannot start one.
+        env: { ...process.env, LIVE_SWITCH_SCENARIOS: scenarios, OPENCODE_LIVE_MODEL: model, CURSOR_API_KEY: "harmless", PATH: SYSTEM_PATH },
+      })
+      expect(refused.status).toBe(1)
+      expect(refused.stdout, refused.stderr).toContain(`LIVE_SWITCH=failed (${reason}`)
+    }
+  })
+
+  it.skipIf(posixOnly)("skips the image scenario without a key and refuses a model that is not Cursor's", () => {
+    const skipped = run("python3", ["-B", "scripts/live-image.py"], { env: without(["CURSOR_API_KEY"]) })
+    expect(skipped.status, skipped.stderr).toBe(0)
+    expect(skipped.stdout).toContain("LIVE_IMAGE=skipped")
+    const refused = run(selectedPython(), ["-B", "scripts/live-image.py"], {
+      // No host is on this PATH, so a missed refusal cannot start one.
+      env: { ...process.env, OPENCODE_LIVE_IMAGE_MODEL: "other/model", CURSOR_API_KEY: "harmless", PATH: SYSTEM_PATH },
+    })
+    expect(refused.status).toBe(1)
+    expect(refused.stdout, refused.stderr).toContain("LIVE_IMAGE=failed (select a Cursor model)")
+  })
+
+  it.skipIf(posixOnly)("matches the image receipt to either form of the write trace, and logs the proven plugin once", () => {
+    const result = run("python3", ["-B", "-c", `
+import io, os, contextlib
+from pathlib import Path
+from runpy import run_path
+from tempfile import TemporaryDirectory
+
+harness = run_path("scripts/live-image.py")
+with TemporaryDirectory() as scratch:
+    real = Path(scratch, "r"); (real / "assets").mkdir(parents=True)
+    link = Path(scratch, "l"); link.symlink_to(real, target_is_directory=True)
+    saved = real.resolve() / "assets" / "marker.png"; saved.write_bytes(b"x")
+    staged = link / "assets" / "marker.png"
+    workspace = Path(scratch, "ws"); workspace.mkdir()
+    server = object.__new__(harness["Server"])
+    server.workspace = workspace
+    def receipt(reported, wrote, title=None):
+        trace = f'image save: tool title="{staged if title is None else title}"\\nimage save: reported path="{reported}"\\n'
+        server.trace_since = lambda start: trace
+        return server.receipt(0, wrote)
+    def refused(*args):
+        try:
+            receipt(*args)
+        except harness["Failure"]:
+            return True
+        return False
+    for wrote in (saved, staged):
+        assert receipt(staged, wrote) == str(staged), wrote
+    assert receipt(staged, saved, os.path.relpath(staged, workspace)) == str(staged)
+    assert refused(saved, saved), "a realpath receipt passed"
+    assert refused(staged, saved, os.path.relpath(saved, workspace)), "a realpath-relative title passed"
+
+    plugin = "/src/dist/plugin-opencode2.js"
+    logs = [Path(scratch, "out"), Path(scratch, "err")]
+    logs[0].write_text(f"CURSOR_REVIEW_PLUGIN={plugin} version=1.0.0\\nCURSOR_REVIEW_PLUGIN_INIT count=1 path={plugin}\\n")
+    logs[1].write_text("")
+    host = Path(scratch, "opencode"); host.write_text("#!/bin/sh\\necho 'opencode v9.9.9'\\n"); host.chmod(0o755)
+    server.major, server.stdout, server.stderr, server.binary = 2, logs[0], logs[1], str(host)
+    server.env = {"CURSOR_REVIEW_PLUGIN_PATH": plugin, "CURSOR_REVIEW_PLUGIN_VERSION": "1.0.0"}
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        server.prove_plugin()
+        server.prove_plugin()
+    assert printed.getvalue() == (
+        "OPENCODE_VERSION major=2 opencode v9.9.9\\n"
+        f"PLUGIN_LOADED major=2 CURSOR_REVIEW_PLUGIN={plugin} version=1.0.0 init=1\\n"), printed.getvalue()
+`], { env: without(["CURSOR_API_KEY"]) })
+    expect(result.status, result.stderr).toBe(0)
+  })
+
+  it("plays a strict other model in the switch scenario", () => {
+    const result = run(process.platform === "win32" ? "python" : "python3", ["-B", "-c", `
+import json, socket, urllib.error, urllib.request
+from runpy import run_path
+
+harness = run_path("scripts/live-switch.py")
+problem = harness["pairing_problem"]
+user = {"role": "user", "content": "Reply with exactly: ok"}
+call = {"role": "assistant", "content": None, "tool_calls": [{"id": "a", "type": "function", "function": {"name": "edit", "arguments": "{}"}}]}
+output = {"role": "tool", "tool_call_id": "a", "content": "done"}
+row = {"role": "assistant", "content": harness["ROW"] + " {}"}
+assert problem({"messages": [user, row, call, output, user]}) is None
+assert problem({"messages": [user, call, user]}) == "a message between a tool call and its output"
+assert problem({"messages": [user, call]}) == "a tool call without its output"
+assert problem({"messages": [user, output]}) == "a tool output without its call"
+sent = {"type": "function_call", "call_id": "a", "name": "edit", "arguments": "{}"}
+back = {"type": "function_call_output", "call_id": "a", "output": "done"}
+assert problem({"input": [user, row, sent, {**sent, "call_id": "b"}, back, {**back, "call_id": "b"}]}) is None
+assert problem({"input": [user, sent, row, back]}) == "an item between a tool call and its output"
+assert problem({"input": [user, {"type": "item_reference", "id": "a"}]}) == "an item reference this server never stored"
+
+reply = harness["scripted_reply"]
+edit = 'Edit alpha.txt: change "colour = red" to "colour = teal" with your edit tool. Then reply with exactly: done'
+for key in ("filePath", "path"):
+    tools = [{"type": "function", "function": {"name": "edit", "parameters": {"properties": {key: {}}}}}]
+    assert reply({"messages": [{"role": "user", "content": edit}], "tools": tools}) == (
+        None, {key: "alpha.txt", "oldString": "colour = red", "newString": "colour = teal"})
+assert reply({"messages": [{"role": "user", "content": edit}, call, output], "tools": tools}) == ("done", None)
+summary, _ = reply({"input": [{"role": "user", "content": "The meeting code is 4217."}, {"role": "user", "content": "<template>"}]})
+assert "4217" in summary
+summary, _ = reply({"input": [{"role": "user", "content": "The meeting code is 2750. The door number is 6402."}, {"role": "user", "content": "<template>"}]})
+assert "meeting code is 2750" in summary and "door number is 6402" in summary
+
+def unexpected_lookup(*args):
+    raise AssertionError("The loopback fixture must not require reverse DNS")
+
+socket.getfqdn = unexpected_lookup
+client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+peer = harness["Peer"]()
+try:
+    def post(path, body):
+        request = urllib.request.Request(peer.base + path, json.dumps(body).encode(), {"Content-Type": "application/json"})
+        with client.open(request, timeout=10) as response:
+            return response.read().decode()
+    assert '"content": "ok"' in post("/chat/completions", {"messages": [user]})
+    events = post("/responses", {"input": [user]})
+    assert events.startswith("event: response.created") and "event: response.completed" in events
+    try:
+        post("/chat/completions", {"messages": [user, call]})
+    except urllib.error.HTTPError as error:
+        assert error.code == 400
+        error.close()
+    else:
+        raise AssertionError("an unanswered call was accepted")
+    assert [(item["api"], bool(item["problem"])) for item in peer.requests] == [("chat", False), ("responses", False), ("chat", True)]
+finally:
+    peer.close()
+`], { env: without(["CURSOR_API_KEY"]) })
+    expect(result.status, result.stderr).toBe(0)
+  })
+
+  it.skipIf(posixOnly)("reads edit rows, summaries and Runs of both majors in the switch scenario", () => {
+    const result = run("python3", ["-B", "-c", `
+from runpy import run_path
+from types import SimpleNamespace
+
+harness = run_path("scripts/live-switch.py")
+entry, row = harness["entry"], harness["ROW_ID"] + "session_0"
+native = entry(2, {"type": "assistant", "status": "completed", "model": {"providerID": "cursor", "id": "m"}, "content": [
+    {"type": "text", "text": "ok"},
+    {"type": "tool", "id": row, "executed": True, "state": {"status": "error"}},
+    {"type": "tool", "id": row, "state": {"status": "completed"}},
+]})
+classic = entry(1, {"info": {"role": "assistant", "providerID": "cursor", "modelID": "m", "finish": "stop"}, "parts": [
+    {"type": "text", "text": "ok"},
+    {"type": "tool", "callID": row, "metadata": {"providerExecuted": True}, "state": {"status": "error"}},
+    # A row bound to the host's own call is that call.
+    {"type": "tool", "callID": row, "state": {"status": "completed"}},
+]})
+for found in (native, classic):
+    assert (found["kind"], found["model"], found["text"], found["rows"], found["done"]) == ("assistant", "cursor/m", "ok", ["error"], True), found
+assert entry(2, {"type": "compaction", "status": "completed", "summary": "S"})["kind"] == "compaction"
+assert entry(1, {"info": {"role": "assistant", "summary": True, "finish": "stop"}, "parts": []})["kind"] == "compaction"
+assert entry(1, {"info": {"role": "user"}, "parts": [{"type": "compaction", "tail_start_id": "msg"}]})["tail"]
+
+assert entry(2, {"type": "assistant", "content": [{"type": "reasoning", "text": "It is 4217."}]})["reasoning"] == "It is 4217."
+assert entry(1, {"info": {"role": "assistant"}, "parts": [{"type": "reasoning", "text": "It is 4217."}]})["reasoning"] == "It is 4217."
+
+trace = """cache diagnosis: sessionKey=ses_a conversationId=one build=x continuity=cold coldReason=new
+cache diagnosis: sessionKey=ses_b conversationId=two build=x continuity=warm coldReason=-
+cache diagnosis: sessionKey=ses_a conversationId=three build=x continuity=warm coldReason=-
+"""
+server = SimpleNamespace(trace_since=lambda start: trace)
+assert harness["Server"].runs(server, "ses_a", 0) == [("cold", "new"), harness["WARM"]]
+assert harness["Server"].conversations(server, "ses_a", 0) == ["one", "three"]
+harness["require_runs"]([harness["WARM"]], [harness["WARM"]], "kept")
+
+def recalled(answers, **options):
+    """Each answer is the text and the reasoning of one reply."""
+    asked = []
+    replies = [{"text": text, "reasoning": reasoning} for text, reasoning in answers]
+    fake = SimpleNamespace(model="cursor/m", trace_size=lambda: 0, runs=lambda session, start: [harness["REBUILT"]],
+                           answered=lambda session, model, text: asked.append(text) or replies[len(asked) - 1])
+    return harness["recall"](fake, "ses_a", "Which code?", "4217", **options), len(asked)
+
+# The model list is empty until the plugins have loaded.
+listed = iter([[], [{"providerID": "cursor", "id": "m", "limit": {"context": 200_000}}]])
+assert harness["Server"].context_window(
+    SimpleNamespace(model="cursor/m", request=lambda method, path: {"data": next(listed)})) == 200_000
+
+assert recalled([("It is 4217.", "")]) == ([harness["REBUILT"]], 1)
+assert recalled([("ok", ""), ("4217", "")]) == ([harness["REBUILT"]], 2)
+# Cursor can know the code and still send "ok", or no text.
+assert recalled([("ok", "The code is 4217."), ("", "")]) == ([harness["REBUILT"]], 2)
+for lost in (lambda: recalled([("ok", "No code here."), ("UNKNOWN", "")]),
+             # A request that waited for this answer has to be answered at once.
+             lambda: recalled([("ok", "The code is 4217.")], again=False),
+             lambda: harness["require_runs"]([], [harness["WARM"]], "kept")):
+    try:
+        lost()
+    except harness["Failure"]:
+        continue
+    raise AssertionError("a lost history passed")
+`], { env: without(["CURSOR_API_KEY"]) })
+    expect(result.status, result.stderr).toBe(0)
+  })
+
+  it.skipIf(posixOnly)("skips before configure when the key is unset", () => {
     const result = bash(["scripts/live-test.sh"], { env: without(["CURSOR_API_KEY"]) })
     expect(result.status).toBe(0)
     expect(result.stdout).toContain("LIVE_TEST=skipped")
   })
 
-  it("fails when opencode is not on PATH", () => {
+  it.skipIf(posixOnly)("fails when opencode is not on PATH", () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "live-no-opencode-"))
     fs.mkdirSync(path.join(directory, "dist"), { recursive: true })
     fs.mkdirSync(path.join(directory, "scripts"), { recursive: true })
@@ -911,7 +1511,7 @@ with TemporaryDirectory() as root:
     }
   })
 
-  it("fails when OpenCode 1.x is missing and does not skip", () => {
+  it.skipIf(posixOnly)("fails when OpenCode 1.x is missing and does not skip", () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "live-no-opencode1-"))
     const bin = path.join(directory, "bin")
     fs.mkdirSync(bin)
@@ -956,6 +1556,9 @@ describe("cloud agent install", () => {
     expect(environment.install).toContain("bash -o pipefail -c")
     expect(environment.install).toContain("https://opencode.ai/update/api/latest/cli/npm")
     expect(environment.install).toContain("https://registry.npmjs.org/opencode-ai/latest")
+    expect(environment.install).toContain("https://github.com/oven-sh/bun/releases/latest")
+    expect(environment.install).toContain("https://bun.sh/install | bash")
+    expect(environment.install).not.toContain("bun-v1.")
     expect(environment.install).toContain('HOME="$opencode1_home"')
     expect(environment.install).not.toContain("1.19.5")
     expect(environment.install).not.toContain("2.2.6")
@@ -969,11 +1572,26 @@ describe("cloud agent install", () => {
     expect(configure).toContain("cursor-review.mjs")
   })
 
-  it("does not install when sourced, and reads a reported version", () => {
+  it.skipIf(posixOnly)("does not install when sourced, and reads a reported version", () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "install-source-"))
     const bin = path.join(directory, "bin")
     fs.mkdirSync(bin)
-    fs.writeFileSync(path.join(bin, "curl"), "#!/bin/sh\necho called > \"$HOME/curl-called\"\nexit 1\n")
+    fs.writeFileSync(
+      path.join(bin, "curl"),
+      `#!/bin/sh
+echo called > "$HOME/curl-called"
+url=""
+for arg in "$@"; do
+  case "$arg" in
+    http*) url="$arg" ;;
+  esac
+done
+case "$url" in
+  *github.com/oven-sh/bun/releases/latest*) printf '%s' 'https://github.com/oven-sh/bun/releases/tag/bun-v9.9.9' ;;
+  *) exit 1 ;;
+esac
+`,
+    )
     fs.writeFileSync(path.join(bin, "opencode"), "#!/bin/sh\necho 'opencode v9.9.9'\n")
     fs.chmodSync(path.join(bin, "curl"), 0o755)
     fs.chmodSync(path.join(bin, "opencode"), 0o755)
@@ -987,19 +1605,21 @@ describe("cloud agent install", () => {
         printf 'missing %s\\n' "$(opencode_version_of "$BIN/missing")"
         printf 'one %s\\n' "$(opencode1_release_version '{"version":"1.2.3"}')"
         if opencode1_release_version '{"version":"2.2.6"}' >/dev/null; then printf 'accepted\\n'; else printf 'rejected\\n'; fi
+        if [[ -f "$HOME/curl-called" ]]; then printf 'curl-during-source\\n'; else printf 'no-curl-during-source\\n'; fi
+        printf 'bun %s\\n' "$(latest_bun_version)"
         printf 'sourced\\n'
         `,
         { HOME: directory, PATH: `${bin}:${SYSTEM_PATH}`, BIN: bin },
       )
       expect(result.status, result.stderr).toBe(0)
-      expect(result.stdout).toBe("parsed 9.9.9\nmatch 9.9.9\nmissing \none 1.2.3\nrejected\nsourced\n")
-      expect(fs.existsSync(path.join(directory, "curl-called"))).toBe(false)
+      expect(result.stdout).toBe("parsed 9.9.9\nmatch 9.9.9\nmissing \none 1.2.3\nrejected\nno-curl-during-source\nbun 9.9.9\nsourced\n")
+      expect(fs.readFileSync(path.join(directory, "curl-called"), "utf8")).toContain("called")
     } finally {
       fs.rmSync(directory, { recursive: true, force: true })
     }
   })
 
-  it("stops when an older OpenCode 1.x download fails", () => {
+  it.skipIf(posixOnly)("stops when an older OpenCode 1.x download fails", () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "install-old1-"))
     const bin = path.join(directory, "bin")
     const older = path.join(directory, ".opencode1", ".opencode", "bin", "opencode")
@@ -1008,7 +1628,7 @@ describe("cloud agent install", () => {
     fs.mkdirSync(path.dirname(older), { recursive: true })
     fs.mkdirSync(path.dirname(current2), { recursive: true })
     fs.mkdirSync(path.join(directory, ".bun", "bin"), { recursive: true })
-    fs.writeFileSync(path.join(directory, ".bun", "bin", "bun"), "#!/bin/sh\nexit 0\n")
+    fs.writeFileSync(path.join(directory, ".bun", "bin", "bun"), "#!/bin/sh\necho 9.9.9\n")
     fs.chmodSync(path.join(directory, ".bun", "bin", "bun"), 0o755)
     fs.writeFileSync(current2, "#!/bin/sh\necho 'opencode v9.9.9'\n")
     fs.chmodSync(current2, 0o755)
@@ -1027,6 +1647,7 @@ for arg in "$@"; do
   esac
 done
 case "$url" in
+  *github.com/oven-sh/bun/releases/latest*) printf '%s' 'https://github.com/oven-sh/bun/releases/tag/bun-v9.9.9' ;;
   *update/api/latest/cli/npm*) printf '%s\\n' '{"version":"9.9.9"}' ;;
   *opencode-ai/latest*) printf '%s\\n' '{"version":"1.2.3"}' ;;
   *) exit 1 ;;
@@ -1048,7 +1669,46 @@ esac
     }
   })
 
-  it("stops when the OpenCode installer cannot be downloaded", () => {
+  it.skipIf(posixOnly)("upgrades an older Bun and stops when that download fails", () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "install-old-bun-"))
+    const bin = path.join(directory, "bin")
+    const bun = path.join(directory, ".bun", "bin", "bun")
+    fs.mkdirSync(bin)
+    fs.mkdirSync(path.dirname(bun), { recursive: true })
+    fs.writeFileSync(bun, "#!/bin/sh\necho 1.0.0\n")
+    fs.chmodSync(bun, 0o755)
+    fs.writeFileSync(
+      path.join(bin, "curl"),
+      `#!/bin/sh
+printf '%s\\n' "$*" >> "$HOME/curl.log"
+url=""
+for arg in "$@"; do
+  case "$arg" in
+    http*) url="$arg" ;;
+  esac
+done
+case "$url" in
+  *github.com/oven-sh/bun/releases/latest*) printf '%s' 'https://github.com/oven-sh/bun/releases/tag/bun-v9.9.9' ;;
+  *bun.sh/install*) exit 1 ;;
+  *) exit 1 ;;
+esac
+`,
+    )
+    fs.chmodSync(path.join(bin, "curl"), 0o755)
+    try {
+      const result = bash(["scripts/cloud-agent-install.sh"], {
+        env: without([], { HOME: directory, PATH: `${bin}:${SYSTEM_PATH}` }),
+      })
+      expect(result.status).not.toBe(0)
+      expect(result.stdout).toContain("Installing Bun 9.9.9")
+      expect(fs.readFileSync(path.join(directory, "curl.log"), "utf8")).toContain("https://bun.sh/install")
+      expect(fs.readFileSync(bun, "utf8")).toContain("echo 1.0.0")
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(posixOnly)("stops when the OpenCode installer cannot be downloaded", () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "install-fail-"))
     const bin = path.join(directory, "bin")
     fs.mkdirSync(bin)
@@ -1073,7 +1733,7 @@ function bashHere(script: string, env?: NodeJS.ProcessEnv): { status: number; st
 }
 
 describe("isolated check", () => {
-  it("rejects missing, injected, and non-GitHub targets before git runs", () => {
+  it.skipIf(posixOnly)("rejects missing, injected, and non-GitHub targets before git runs", () => {
     expect(bash(["scripts/isolated-check.sh"]).status).toBe(2)
     expect(bash(["scripts/isolated-check.sh", "--live"]).status).toBe(2)
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "review-git-"))
@@ -1093,7 +1753,7 @@ describe("isolated check", () => {
     }
   })
 
-  it("parses a pull number and a canonical pull URL", () => {
+  it.skipIf(posixOnly)("parses a pull number and a canonical pull URL", () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "review-origin-"))
     try {
       expect(run("git", ["init", "--quiet", directory]).status).toBe(0)
@@ -1132,7 +1792,7 @@ describe("isolated check", () => {
     }
   })
 
-  it("does not fetch when the pull URL names a different repository", () => {
+  it.skipIf(posixOnly)("does not fetch when the pull URL names a different repository", () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "review-foreign-"))
     const log = path.join(directory, "git.log")
     try {
@@ -1166,7 +1826,7 @@ describe("isolated check", () => {
     }
   })
 
-  it("places a tool linked from outside /usr/bin on the boundary PATH", () => {
+  it.skipIf(posixOnly)("places a tool linked from outside /usr/bin on the boundary PATH", () => {
     // macOS's default temp directory is a symlink; the tool file is reported resolved.
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "review-tool-link-"))
     const src = path.join(directory, "src")
@@ -1209,7 +1869,7 @@ describe("isolated check", () => {
 
   // bash expands a leading ~ in a PATH entry and finds the profile's tools there.
   for (const [spelling, entry] of [["absolute", (profile: string) => profile], ["~", () => "~/profile"]] as const) {
-    it(`links the system tools by their store path on NixOS, with the profile on PATH as ${spelling}`, () => {
+    it.skipIf(posixOnly)(`links the system tools by their store path on NixOS, with the profile on PATH as ${spelling}`, () => {
       const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "review-nix-tools-")))
       const store = path.join(directory, "store")
       const wrappers = path.join(directory, "wrappers")
@@ -1254,7 +1914,7 @@ describe("isolated check", () => {
 
   // A relative PATH entry stops resolving after a cd, so the shell that runs
   // isolate-run.sh can miss a python3 its caller found.
-  it("isolate-run.sh refuses before staging when its shell cannot find python3", () => {
+  it.skipIf(posixOnly)("isolate-run.sh refuses before staging when its shell cannot find python3", () => {
     const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "review-no-python-")))
     const bin = path.join(directory, "bin")
     const src = path.join(directory, "src")
@@ -1304,7 +1964,7 @@ describe("isolated check", () => {
   })
 
   // Needs its own sandbox profile, which cannot be applied inside another.
-  it.skipIf(process.env.CURSOR_ISOLATE_SANDBOX === "1")("runs a native runtime binary without exposing its install directory", () => {
+  it.skipIf(posixOnly || process.env.CURSOR_ISOLATE_SANDBOX === "1")("runs a native runtime binary without exposing its install directory", () => {
     const directory = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "review-native-runtime-"))
     const src = path.join(directory, "src")
     const bin = path.join(directory, "bin")
@@ -1331,7 +1991,7 @@ describe("isolated check", () => {
     }
   })
 
-  it("does not run the live script when checks fail, and adds only opencode to its PATH", () => {
+  it.skipIf(posixOnly)("does not run the live script when checks fail, and adds only opencode to its PATH", () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "review-live-path-"))
     const bin = path.join(directory, "bin")
     fs.mkdirSync(bin)
@@ -1354,12 +2014,16 @@ describe("isolated check", () => {
         CURSOR_REVIEW_TRUST_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         check_live_action 1 0
         printf '\\n'
+        CURSOR_API_KEY=harmless
+        check_live_action 1 0
+        printf '\\n'
         CURSOR_REVIEW_TRUST_SHA=not-a-commit
         check_live_action 1 0
         printf '\\n'
       `)
       expect(decision.status, decision.stderr).toBe(0)
-      expect(decision.stdout).toBe("skip\nskip-failed\nskip-untrusted\nskip-failed\nskip-untrusted\nrun\nskip-untrusted\n")
+      // The key is unset until the second trusted call.
+      expect(decision.stdout).toBe("skip\nskip-failed\nskip-untrusted\nskip-failed\nskip-untrusted\nskip-no-key\nrun\nskip-untrusted\n")
 
       const result = bashHere(`
         set -euo pipefail
@@ -1385,7 +2049,7 @@ describe("isolated check", () => {
     }
   })
 
-  it("loads the worktree plugin from a private config and stops when OpenCode does not", () => {
+  it.skipIf(posixOnly)("loads the worktree plugin from a private config and stops when OpenCode does not", () => {
     const tree = fs.mkdtempSync(path.join(os.tmpdir(), "review-builtin-live-"))
     const bin = path.join(tree, "bin")
     const reviewHome = path.join(tree, "review-home")
@@ -1491,6 +2155,9 @@ exit 1
       const classicPath = fs.realpathSync(path.join(tree, "dist/plugin.js"))
       expect(passed.stdout).toContain(`PLUGIN_LOADED=CURSOR_REVIEW_PLUGIN=${classicPath} version=9.9.9`)
       expect(passed.stdout.match(/LIVE_TEST=passed/g)).toEqual(["LIVE_TEST=passed", "LIVE_TEST=passed"])
+      // The fake hosts load no provider, so there is no trace to read.
+      expect(passed.stdout.match(/LIVE_FRAMES .*/g)).toEqual(
+        ["LIVE_FRAMES major=2 unknown=unrecorded", "LIVE_FRAMES major=1 unknown=unrecorded"])
       expect(passed.stdout).not.toContain(secret)
       expect(passed.stdout).toContain(fs.realpathSync(path.join(reviewHome, "config", "opencode2")))
       expect(passed.stdout).toContain(fs.realpathSync(path.join(reviewHome, "config", "opencode1")))
@@ -1552,7 +2219,64 @@ exit 0
     }
   })
 
-  it("drops reviewer secrets and removes the sandbox on exit", () => {
+  it.skipIf(posixOnly)("reports the frame layouts a live run did not recognize, and never a missing trace as none", () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "review-frames-"))
+    const log = path.join(directory, "provider.log")
+    const source = fs.readFileSync(path.join(root, "scripts/live-test.sh"), "utf8")
+    const body = source.slice(source.indexOf("report_live_frames() {"), source.indexOf("record_live_stats() {"))
+    const python = selectedPython()
+    const report = () => {
+      const result = bashHere(`set -euo pipefail\nlive_python() { echo "$PYTHON"; }\n${body}\nPATH="" report_live_frames 2 "$LOG"`,
+        { ...process.env, LOG: log, PYTHON: python })
+      expect(result.status, result.stderr).toBe(0)
+      return result.stdout
+    }
+    const stamp = "[2026-12-23T00:00:00.000Z] "
+    const done = stamp + "recovery: pump-complete hostSessionId=a sessionId=b attempt=0 closed=true\n"
+    const unknown = (layout: string) => `${stamp}replay frame unknown: layout=${layout} bytes=9\n`
+    const id = stamp + "#2 replay text delta: messageId=present\n"
+    const unseen = "LIVE_TEXT_DELTA major=2 messageId=unrecorded\n"
+    try {
+      expect(report()).toBe("LIVE_FRAMES major=2 unknown=unrecorded\n" + unseen)
+      const observed = run("bun", ["--no-env-file", "-e", `
+        import { textDelta } from "./scripts/lib/cursor-frames.mjs"
+        import { analyzeReplayFrame } from "./src/replay-safety.ts"
+        import { decodeMessage, encodeMessage } from "./src/protocol/messages.ts"
+        const plain = encodeMessage("AgentServerMessage", { interaction_update: { text_delta: { text: "plain" } } })
+        for (const frame of [plain, textDelta("private-text", "private-id"),
+                             textDelta("private-text", "private-id", { repeatId: true })]) {
+          const { interaction_update: interactionUpdate } = decodeMessage("AgentServerMessage", frame)
+          analyzeReplayFrame(frame, { interactionUpdate })
+        }
+      `], { env: { ...process.env, CURSOR_PROVIDER_DEBUG: "2", CURSOR_PROVIDER_DEBUG_FILE: log } })
+      expect(observed.status, observed.stderr).toBe(0)
+      const trace = fs.readFileSync(log, "utf8")
+      expect(trace).not.toMatch(/private-(text|id)/)
+      expect(trace.match(/replay text delta: messageId=\w+/g)).toEqual([
+        "replay text delta: messageId=absent", "replay text delta: messageId=present",
+      ])
+      expect(report()).toBe("LIVE_FRAMES major=2 unknown=unrecorded\nLIVE_TEXT_DELTA major=2 messageId=absent,present\n")
+      fs.writeFileSync(log, unknown("1:2{1:2{1:2,3:2},25:0}"))
+      expect(report()).toBe("LIVE_FRAMES major=2 unknown=1:2{1:2{1:2,3:2},25:0}\n" + unseen)
+      fs.writeFileSync(log, done)
+      expect(report()).toBe("LIVE_FRAMES major=2 unknown=none\n" + unseen)
+      fs.writeFileSync(log, id + done.replace("closed=true", "closed=false"))
+      expect(report()).toBe("LIVE_FRAMES major=2 unknown=unrecorded\nLIVE_TEXT_DELTA major=2 messageId=present\n")
+      for (const bad of ["decode FAILED (skipping non-request frame):", "gunzip FAILED (skipping frame):",
+                         "replay frame unknown: layout= bytes=0", "replay frame unknown: layout=private bytes=9"]) {
+        fs.writeFileSync(log, stamp + bad + "\n" + done)
+        expect(report()).toBe("LIVE_FRAMES major=2 unknown=?\n" + unseen)
+      }
+      fs.writeFileSync(log, unknown("5:2{1:2}") + unknown("1:2{1:2{1:2,3:2},25:0}") + unknown("5:2{1:2}") + done)
+      fs.appendFileSync(log, id + id.replace("present", "absent"))
+      expect(report()).toBe("LIVE_FRAMES major=2 unknown=1:2{1:2{1:2,3:2},25:0} 5:2{1:2}\n" +
+        "LIVE_TEXT_DELTA major=2 messageId=absent,present\n")
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(posixOnly)("drops reviewer secrets and removes the sandbox on exit", () => {
     const src = fs.mkdtempSync(path.join(os.tmpdir(), "review-isolate-src-"))
     const result = bashHere(`
       set -euo pipefail
@@ -1582,7 +2306,7 @@ exit 0
     expect(fs.existsSync(home!)).toBe(false)
   })
 
-  it("does not archive a commit other than the trusted one", () => {
+  it.skipIf(posixOnly)("does not archive a commit other than the trusted one", () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "review-trust-"))
     const log = path.join(directory, "git.log")
     const trusted = "a".repeat(40)
@@ -1639,9 +2363,11 @@ exit 0
     }
   })
 
-  it.each([
+  it.skipIf(posixOnly).each([
     ["--live", "check_run_live"],
     ["--live-shell", "check_run_live_shell"],
+    ["--live-switch", "check_run_live_switch"],
+    ["--live-image", "check_run_live_image"],
   ])("%s receives the captured commit and key after the trust gate", (flag, runner) => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "review-archive-sha-"))
     const log = path.join(directory, "git.log")
@@ -1707,19 +2433,24 @@ exit 0
     }
   })
 
-  describe("live re-fetch from the extracted archive", () => {
+  describe.skipIf(posixOnly)("live re-fetch from the extracted archive", () => {
     // Real git: a stubbed one answers from any directory, and the archive has no .git.
     const runners = {
       "--live": "check_run_live",
       "--live-narration": "check_run_live_narration",
       "--live-compaction": "check_run_live_compaction",
       "--live-shell": "check_run_live_shell",
+      "--live-switch": "check_run_live_switch",
+      "--live-image": "check_run_live_image",
+      "--live-read": "check_run_live_read",
+      "--live-error": "check_run_live_error",
+      "--live-mcp": "check_run_live_mcp",
     } as const
     const flags = Object.keys(runners) as Array<keyof typeof runners>
 
     function checkLive(
       selected: ReadonlyArray<keyof typeof runners>,
-      { pushWhileChecking = false, pushDuringControl = false, changed = "src/compaction-run.ts", trust = true, before = "" } = {},
+      { pushWhileChecking = false, pushDuringControl = false, changed = "src/host-steer.ts", trust = true, before = "", key = "harmless", modules = true, hosts = undefined as { recorded?: string; installed: Record<string, string> } | undefined } = {},
     ) {
       const directory = fs.mkdtempSync(path.join(os.tmpdir(), "review-live-fetch-"))
       const origin = path.join(directory, "origin")
@@ -1746,6 +2477,31 @@ exit 0
         fs.mkdirSync(path.join(origin, path.dirname(changed)), { recursive: true })
         const base = commit("base")
         git("clone", "-q", origin, checkout)
+        // The live compaction run mounts the harness checkout's own dependencies.
+        if (modules) fs.mkdirSync(path.join(checkout, "node_modules"))
+        // The record lives in the harness checkout; the hosts answer --version
+        // with a stub on PATH and print the variables they were given.
+        const bin = path.join(directory, "bin")
+        fs.mkdirSync(bin)
+        // Keep the sandbox's Git (including the local fetch helper) and Python
+        // when narrowing PATH. The system launchers need blocked Xcode libraries.
+        if (process.platform === "darwin" && process.env.CURSOR_ISOLATE_SANDBOX === "1") {
+          const selectedGit = bash(["-c", "command -v git"]).stdout.trim()
+          fs.symlinkSync(selectedGit, path.join(bin, "git"))
+          fs.symlinkSync(selectedGit, path.join(bin, "git-upload-pack"))
+          fs.symlinkSync(selectedPython(), path.join(bin, "python3"))
+        }
+        if (hosts) {
+          if (hosts.recorded !== undefined) {
+            fs.mkdirSync(path.join(checkout, "scripts"), { recursive: true })
+            fs.writeFileSync(path.join(checkout, "scripts", "live-host-versions.txt"), hosts.recorded)
+          }
+          for (const [binary, version] of Object.entries(hosts.installed)) {
+            fs.writeFileSync(path.join(bin, binary),
+              `#!/bin/sh\n[ "$1" = --version ] || exit 1\nenv > "${path.join(directory, `${binary}.env`)}"\necho ${JSON.stringify(version)}\n`)
+            fs.chmodSync(path.join(bin, binary), 0o755)
+          }
+        }
         git("-C", origin, "checkout", "-q", "-b", "change")
         const reviewed = commit("reviewed")
         const pushed = commit("pushed later")
@@ -1768,6 +2524,7 @@ exit 0
           }
           ${Object.values(runners).filter(name => !pushDuringControl || name !== "check_run_live_narration").map((name) => `${name}() { live_stub ${name} "$1"; }`).join("\n")}
           ${before}
+          ${hosts ? "check_ask_hosts=1" : ""}
           check_main 156 ${selected.join(" ")}
         `, {
           ...env,
@@ -1779,17 +2536,25 @@ exit 0
           DURING_CONTROL: pushDuringControl ? pushed : "",
           CURSOR_REVIEW_TRUST: trust ? "1" : "",
           CURSOR_REVIEW_TRUST_SHA: trust ? reviewed : "",
-          CURSOR_API_KEY: "harmless",
+          CURSOR_API_KEY: key,
+          PATH: `${bin}${path.delimiter}${SYSTEM_PATH}`,
         })
-        return { ...result, reviewed, pushed }
+        const hostEnv = Object.fromEntries(Object.keys(hosts?.installed ?? {}).map((binary) => {
+          const file = path.join(directory, `${binary}.env`)
+          return [binary, fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined]
+        }))
+        return { ...result, reviewed, pushed, hostEnv }
       } finally {
         fs.rmSync(directory, { recursive: true, force: true })
       }
     }
 
     it.each([...flags, flags.join(" ")])("runs the trusted commit with %s", (selected) => {
-      const wanted = flags.filter((flag) => selected.split(" ").includes(flag))
-      const result = checkLive(wanted)
+      const requested = flags.filter((flag) => selected.split(" ").includes(flag))
+      // The fixture's diff changes src/host-steer.ts, a compaction trigger, so
+      // the live compaction run follows from the diff whatever the flags say.
+      const wanted = [...new Set<typeof flags[number]>([...requested, "--live-compaction"])]
+      const result = checkLive(requested)
       expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0)
       for (const flag of flags) {
         const line = `${runners[flag]} tree=reviewed key=present`
@@ -1855,66 +2620,248 @@ exit 0
       expect(args.slice(-3)).toEqual(["python3", "-B", "/opt/harness/scripts/live-question.py"])
     })
 
-    it("selects the shell modules, every file that imports one, and the notice parser", () => {
-      const listed = bashHere("source scripts/isolated-check.sh; printf '%s\\n' \"${CHECK_SHELL_PATHS[@]}\"", {})
+    it.each([
+      ["CHECK_SHELL_PATHS", ["shell-completion", "shell-native", "shell-timeout", "terminal-runner"],
+        // The parser of the host's completion notices imports none of them.
+        ["src/protocol/host-notes.ts"]],
+      ["CHECK_SWITCH_PATHS", ["turn-provenance", "early-tool-rows", "classic-tool-results", "tool-results",
+        "host-history-rewrite", "compaction-run", "compaction-hook", "host-tail-note"], []],
+      ["CHECK_IMAGE_PATHS", ["image-save", "image-save-tool", "image-staging", "generate-image"], []],
+      ["CHECK_READ_PATHS", ["image-input", "host-tail-note"], []],
+      ["CHECK_ERROR_PATHS", ["errors", "lost-run-calls"], ["src/protocol/framing.ts", "src/protocol/messages.ts",
+        "src/protocol/struct.ts", "src/runtime-files.ts"]],
+      ["CHECK_MCP_PATHS", ["rules", "dynamic-catalog"], ["src/context/paths.ts", "src/plugin-opencode2.ts", "src/protocol/tool-call-bridge.ts", "src/protocol/tools.ts"]],
+    ])("%s lists its modules and every file that imports one", (variable, modules, extra) => {
+      const listed = bashHere(`source scripts/isolated-check.sh; printf '%s\\n' "\${${variable}[@]}"`, {})
       expect(listed.status, listed.stderr).toBe(0)
-      const modules = ["shell-completion", "shell-native", "shell-timeout", "terminal-runner"]
       const imports = new RegExp(`(?:from|import\\()\\s*"[./\\w-]*/(?:${modules.join("|")})\\.js"`)
       const expected = (fs.readdirSync(path.join(root, "src"), { recursive: true }) as string[])
         .map((file) => `src/${file.replaceAll(path.sep, "/")}`)
         .filter((file) => file.endsWith(".ts"))
         .filter((file) => modules.includes(path.basename(file, ".ts"))
           || imports.test(fs.readFileSync(path.join(root, file), "utf8")))
-      expect(listed.stdout.trim().split("\n").sort()).toEqual([...expected, "src/protocol/host-notes.ts"].sort())
+      expect(listed.stdout.trim().split("\n").sort()).toEqual([...expected, ...extra].sort())
     })
 
-    it("runs the shell scenario without a flag when a trusted diff touches shells", () => {
-      const result = checkLive([], { changed: "src/shell-native.ts" })
-      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0)
-      expect(result.stdout).toContain("LIVE_SHELL_DIFF=src/shell-native.ts")
-      expect(result.stdout).toContain("check_run_live_shell tree=reviewed key=present")
-      expect(result.stdout).not.toContain("check_run_live tree=")
-      expect(result.stdout).not.toContain("check_run_live_compaction tree=")
-    })
+    describe.each([
+      { name: "shell", changed: "src/shell-native.ts" },
+      { name: "switch", changed: "src/early-tool-rows.ts" },
+      { name: "image", changed: "src/image-staging.ts" },
+    ])("automatic live $name scenario", ({ name, changed }) => {
+      const label = `LIVE_${name.toUpperCase()}`
+      const ran = `check_run_live_${name} tree=reviewed key=present`
 
-    it("refuses an automatic shell run after a push during the checks", () => {
-      const result = checkLive([], { changed: "src/shell-native.ts", pushWhileChecking: true })
-      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(2)
-      expect(result.stderr).toContain("Refusing to forward the key")
-      expect(result.stdout).not.toContain("key=")
-    })
-
-    it("reports a needed shell run and withholds the key without trust", () => {
-      const result = checkLive([], { changed: "src/shell-native.ts", trust: false })
-      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0)
-      expect(result.stdout).toContain("LIVE_SHELL_DIFF=src/shell-native.ts")
-      expect(result.stdout).toContain("LIVE_SHELL=skipped\nThis revision needs the live shell test.")
-      expect(result.stdout).not.toContain("key=")
-    })
-
-    it("leaves other diffs to --live-shell", () => {
-      const skipped = checkLive([], { changed: "README.md" })
-      expect(skipped.status, `${skipped.stdout}\n${skipped.stderr}`).toBe(0)
-      expect(skipped.stdout).toContain("LIVE_SHELL_DIFF=none\nLIVE_SHELL=skipped")
-      expect(skipped.stdout).not.toContain("key=")
-      const forced = checkLive(["--live-shell"], { changed: "README.md" })
-      expect(forced.status, `${forced.stdout}\n${forced.stderr}`).toBe(0)
-      expect(forced.stdout).toContain("check_run_live_shell tree=reviewed key=present")
-    })
-
-    it("fails when it cannot tell whether the diff touches shells", () => {
-      const result = checkLive([], {
-        changed: "src/shell-native.ts",
-        before: "check_live_pricing() { check_base_commit=; }",
+      it("runs without a flag when a trusted diff touches its paths", () => {
+        const result = checkLive([], { changed })
+        expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0)
+        expect(result.stdout).toContain(`${label}_DIFF=${changed}`)
+        expect(result.stdout.split("\n").filter((line) => line.includes("key="))).toEqual([ran])
       })
-      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1)
-      expect(result.stdout).toContain("LIVE_SHELL_DIFF=unavailable")
-      expect(result.stdout).toContain("The diff could not be verified")
-      expect(result.stdout).not.toContain("key=")
+
+      it("is refused after a push during the checks", () => {
+        const result = checkLive([], { changed, pushWhileChecking: true })
+        expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(2)
+        expect(result.stderr).toContain("Refusing to forward the key")
+        expect(result.stdout).not.toContain("key=")
+      })
+
+      it("is reported as needed and gets no key without trust", () => {
+        const result = checkLive([], { changed, trust: false })
+        expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(3)
+        expect(result.stdout).toContain(`${label}_DIFF=${changed}`)
+        expect(result.stdout).toContain(`${label}=skipped\nThis revision needs the live ${name} test.`)
+        expect(result.stdout).toContain(`live_needed=${label}\n`)
+        expect(result.stdout).not.toContain("key=")
+      })
+
+      it("is reported as needed, not run, when trusted without a key", () => {
+        const result = checkLive([], { changed, key: "" })
+        expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(3)
+        expect(result.stdout).toContain(`${label}=skipped\nCURSOR_API_KEY is unset, so the live ${name} test did not run.`)
+        expect(result.stdout).toContain(`live_needed=${label}\n`)
+        expect(result.stdout).not.toContain(`check_run_live_${name}`)
+      })
+
+      it("leaves other diffs to its flag", () => {
+        const skipped = checkLive([], { changed: "README.md" })
+        expect(skipped.status, `${skipped.stdout}\n${skipped.stderr}`).toBe(0)
+        expect(skipped.stdout).toContain(`${label}_DIFF=none\n${label}=skipped`)
+        expect(skipped.stdout).toContain("live_needed=none")
+        expect(skipped.stdout).not.toContain("key=")
+        const forced = checkLive([`--live-${name}` as keyof typeof runners], { changed: "README.md" })
+        expect(forced.status, `${forced.stdout}\n${forced.stderr}`).toBe(0)
+        expect(forced.stdout).toContain(ran)
+      })
+
+      it("is still reported as needed when checks fail", () => {
+        const failed = "check_unit_tests() { echo UNIT_TESTS=failed; return 1; }"
+        const result = checkLive([], { changed, before: failed })
+        expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1)
+        expect(result.stdout).toContain(`${label}_DIFF=${changed}`)
+        expect(result.stdout).toContain(`${label}=skipped\nChecks failed, so the live ${name} test did not run`)
+        expect(result.stdout).toContain(`live_needed=${label}\n`)
+        expect(result.stdout).not.toContain("key=")
+        const other = checkLive([], { changed: "README.md", before: failed })
+        expect(other.status, `${other.stdout}\n${other.stderr}`).toBe(1)
+        expect(other.stdout).toContain(`${label}=skipped\nThe diff does not touch`)
+        expect(other.stdout).not.toContain(`Checks failed, so the live ${name} test`)
+        expect(other.stdout).toContain("live_needed=none")
+      })
+
+      it("fails the check when its run fails", () => {
+        const result = checkLive([], { changed, before: `check_run_live_${name}() { return 1; }` })
+        expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1)
+        expect(result.stdout).toContain("live_exit=1")
+      })
+
+      it("fails the check when it cannot tell whether the diff touches its paths", () => {
+        const result = checkLive([], { changed, before: "check_live_pricing() { check_base_commit=; }" })
+        expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1)
+        expect(result.stdout).toContain(`${label}_DIFF=unavailable`)
+        expect(result.stdout).toContain("The diff could not be verified")
+        expect(result.stdout).toMatch(new RegExp(`live_needed=\\S*${label}`))
+        expect(result.stdout).not.toContain("key=")
+      })
+    })
+
+    describe.each([
+      { name: "read", changed: "src/image-input.ts" },
+      { name: "error", changed: "src/errors.ts" },
+      { name: "mcp", changed: "src/context/dynamic-catalog.ts" },
+    ])("automatic live $name against the local stand-in", ({ name, changed }) => {
+      const label = `LIVE_${name.toUpperCase()}`
+
+      it("runs on trust alone when the diff touches its paths, with or without a key", () => {
+        for (const key of ["harmless", ""]) {
+          const result = checkLive([], { changed, key })
+          expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0)
+          expect(result.stdout).toContain(`${label}_DIFF=${changed}`)
+          expect(result.stdout).toContain(`check_run_live_${name} tree=reviewed key=${key ? "present" : ""}\n`)
+          expect(result.stdout).toContain("live_needed=none")
+        }
+      })
+
+      it("is reported as needed without trust", () => {
+        const result = checkLive([], { changed, trust: false })
+        expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(3)
+        expect(result.stdout).toContain(`${label}=skipped\nThis revision needs the live ${name} test.`)
+        expect(result.stdout).toContain(`live_needed=${label}\n`)
+        expect(result.stdout).not.toContain(`check_run_live_${name}`)
+      })
+
+      it("passes no key into the boundary", () => {
+        const result = bashHere(`
+          source scripts/isolated-check.sh
+          check_supervise() { printf '%s\\n' "$@"; }
+          check_run_live_${name} /archive
+        `, { PATH: SYSTEM_PATH })
+        expect(result.status, result.stderr).toBe(0)
+        const args = result.stdout.trim().split("\n")
+        expect(args).not.toContain("CURSOR_API_KEY")
+        expect(args.filter((_arg, index) => args[index - 1] === "--tool")).toContain("openssl")
+        expect(args.slice(-3)).toEqual(["python3", "-B", `/opt/harness/scripts/live-${name}.py`])
+      })
+    })
+
+    describe("installed host releases", () => {
+      const recorded = "# comment\nopencode v2.6.4\nopencode1 1.19.6\n"
+      const every = Object.values(runners).map((name) => `${name} tree=reviewed key=present`)
+
+      it("asks for no live run while the installed hosts match the record", () => {
+        const result = checkLive([], { changed: "README.md", hosts: { recorded, installed: { opencode: "opencode v2.6.4", opencode1: "1.19.6" } } })
+        expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0)
+        expect(result.stdout).toContain('LIVE_HOSTS=unchanged binary=opencode version="v2.6.4"')
+        expect(result.stdout).toContain('LIVE_HOSTS=unchanged binary=opencode1 version="1.19.6"')
+        expect(result.stdout).not.toContain("key=")
+        // The host learns its version without the key in its environment.
+        expect(result.hostEnv.opencode).toBeDefined()
+        expect(result.hostEnv.opencode).not.toContain("CURSOR_API_KEY")
+      })
+
+      it("asks for every live run when a host reports another release, whatever the diff touches", () => {
+        const result = checkLive([], { changed: "README.md", hosts: { recorded, installed: { opencode: "opencode v2.6.5", opencode1: "1.19.6" } } })
+        expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0)
+        expect(result.stdout).toContain('LIVE_HOSTS=changed binary=opencode recorded="v2.6.4" installed="v2.6.5"')
+        expect(result.stdout).toContain("every live run is needed")
+        expect(result.stdout.split("\n").filter((line) => line.includes("key=")).sort()).toEqual([...every].sort())
+      })
+
+      it("names every live run as needed when the new release cannot run them", () => {
+        const result = checkLive([], { changed: "README.md", trust: false, hosts: { recorded, installed: { opencode: "opencode v2.6.4", opencode1: "1.20.0" } } })
+        expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(3)
+        expect(result.stdout).toContain(
+          "live_needed=LIVE_TEST,NARRATION_EVAL,LIVE_COMPACTION,LIVE_SHELL,LIVE_SWITCH,LIVE_IMAGE,LIVE_READ,LIVE_ERROR,LIVE_MCP\n")
+        expect(result.stdout).not.toContain("key=")
+      })
+
+      it("asks no host when a test sources the script and calls check_main", () => {
+        const result = checkLive([], { changed: "README.md" })
+        expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0)
+        expect(result.stdout).not.toContain("LIVE_HOSTS")
+      })
+
+      it("leaves the diff to decide when there is no record or a host cannot be asked", () => {
+        const cases: { recorded?: string; installed: Record<string, string> }[] = [
+          { installed: {} },
+          { recorded, installed: { opencode: "opencode v2.6.4" } },
+        ]
+        for (const hosts of cases) {
+          const result = checkLive([], { changed: "README.md", hosts })
+          expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0)
+          expect(result.stdout).toMatch(hosts.recorded ? /LIVE_HOSTS=unavailable binary=opencode1/ : /LIVE_HOSTS=unrecorded/)
+          expect(result.stdout).not.toContain("key=")
+        }
+      })
+    })
+
+    describe("automatic live compaction", () => {
+      const ran = "check_run_live_compaction tree=reviewed key=present"
+
+      it("runs without a flag when a trusted diff touches compaction", () => {
+        const result = checkLive([])
+        expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0)
+        expect(result.stdout).toContain("LIVE_COMPACTION_DIFF=src/host-steer.ts")
+        expect(result.stdout.split("\n").filter((line) => line.includes("key="))).toEqual([ran])
+      })
+
+      it("is reported as needed, exit 3, without trust or a key", () => {
+        for (const options of [{ trust: false }, { key: "" }]) {
+          const result = checkLive([], options)
+          expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(3)
+          expect(result.stdout).toContain("LIVE_COMPACTION=skipped")
+          expect(result.stdout).toContain("live_exit=0 live_needed=LIVE_COMPACTION\n")
+          expect(result.stdout).not.toContain("key=")
+        }
+      })
+
+      it("is still reported as needed when checks fail", () => {
+        const result = checkLive([], { before: "check_unit_tests() { echo UNIT_TESTS=failed; return 1; }" })
+        expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1)
+        expect(result.stdout).toContain("live_needed=LIVE_COMPACTION\n")
+        expect(result.stdout).not.toContain("key=")
+      })
+
+      it("is reported as needed, exit 3, when the harness checkout has no node_modules", () => {
+        const result = checkLive([], { modules: false })
+        expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(3)
+        expect(result.stdout).toContain("LIVE_COMPACTION=skipped\nThis checkout has no node_modules")
+        expect(result.stdout).toContain("live_needed=LIVE_COMPACTION\n")
+        expect(result.stdout).not.toContain("key=")
+      })
+
+      it("does not run for a diff that does not touch compaction, flag or not", () => {
+        for (const selected of [[], ["--live-compaction"]] as Array<Array<keyof typeof runners>>) {
+          const result = checkLive(selected, { changed: "README.md" })
+          expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0)
+          expect(result.stdout).toContain("LIVE_COMPACTION=skipped\nThe diff does not touch compaction")
+          expect(result.stdout).toContain("live_needed=none")
+          expect(result.stdout).not.toContain("key=")
+        }
+      })
     })
   })
 
-  it("translates darwin virtual paths and does not allow every file read", () => {
+  it.skipIf(posixOnly)("translates darwin virtual paths and does not allow every file read", () => {
     // On macOS the default temp directory is a symlink into /private. Seatbelt
     // matches resolved paths, so the profile must name them, never the link.
     const linked = fs.mkdtempSync(path.join(os.tmpdir(), "review-darwin-"))
@@ -2028,7 +2975,7 @@ exit 0
     }
   })
 
-  it("allows the resolved library file and not the symlink or its directory", () => {
+  it.skipIf(posixOnly)("allows the resolved library file and not the symlink or its directory", () => {
     const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "review-darwin-lib-")))
     const src = path.join(directory, "src")
     const bin = path.join(directory, "bin")
@@ -2089,7 +3036,7 @@ exit 0
     }
   })
 
-  it("allows Python's standard library without its install prefix", () => {
+  it.skipIf(posixOnly)("allows Python's standard library without its install prefix", () => {
     // The host's own Python can be under /usr, which the profile always allows.
     const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "review-darwin-py-")))
     const src = path.join(directory, "src")
@@ -2145,7 +3092,7 @@ exit 0
     }
   })
 
-  it("resolves the Xcode Git launcher before entering the macOS sandbox", () => {
+  it.skipIf(posixOnly)("resolves the Xcode Git launcher before entering the macOS sandbox", () => {
     const result = bashHere(`
       source scripts/isolate-run.sh
       command() { [[ "$*" == "-v git" ]] && echo /usr/bin/git; }
@@ -2156,7 +3103,7 @@ exit 0
     expect(result.stdout.trim()).toBe("selected-git")
   })
 
-  it("links the interpreter a system python3 launches and writes ps for it", () => {
+  it.skipIf(posixOnly)("links the interpreter a system python3 launches and writes ps for it", () => {
     const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "review-darwin-syspy-")))
     const src = path.join(directory, "src")
     const bin = path.join(directory, "bin")
@@ -2195,7 +3142,7 @@ exit 0
     }
   })
 
-  it("runs the macOS temp preload from the harness and writes nothing into the subject's tree", () => {
+  it.skipIf(posixOnly)("runs the macOS temp preload from the harness and writes nothing into the subject's tree", () => {
     const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "review-preload-")))
     const tree = path.join(directory, "tree")
     const victim = path.join(directory, "victim")
@@ -2228,7 +3175,7 @@ exit 0
     }
   })
 
-  it("probes the temp directory without following a planted symlink", () => {
+  it.skipIf(posixOnly)("probes the temp directory without following a planted symlink", () => {
     const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "review-tmp-probe-")))
     const victim = path.join(directory, "victim")
     const temp = path.join(directory, "temp")
@@ -2251,7 +3198,7 @@ exit 0
     }
   })
 
-  it("replaces a temp directory it cannot write to", () => {
+  it.skipIf(posixOnly)("replaces a temp directory it cannot write to", () => {
     const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "review-tmp-missing-")))
     try {
       const result = bash(["-c", `
@@ -2268,7 +3215,7 @@ exit 0
     }
   })
 
-  it("redirects shared /tmp paths but not the sandbox's own directories under it", () => {
+  it.skipIf(posixOnly)("redirects shared /tmp paths but not the sandbox's own directories under it", () => {
     const inputs = [
       "/tmp", "/tmp/a", "/private/tmp/a", "/tmpfile", "/var/a",
       "/private/tmp/own-tmp", "/private/tmp/own-tmp/a", "/tmp/own-tmp/a", "/private/tmp/own-tmp-other",
@@ -2386,7 +3333,7 @@ exit 0
     }
   }, 20_000)
 
-  it("allows only the root directory inode and the selected tool file", () => {
+  it.skipIf(posixOnly)("allows only the root directory inode and the selected tool file", () => {
     // The default temp directory is a symlink on macOS; rules name the resolved file.
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "review-darwin-root-"))
     const src = path.join(directory, "src")
@@ -2581,7 +3528,7 @@ print("SAW=" + str(found))
     }
   })
 
-  it("fails closed when the isolation mechanism is unavailable", () => {
+  it.skipIf(posixOnly)("fails closed when the isolation mechanism is unavailable", () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "review-no-unshare-"))
     const bin = path.join(directory, "bin")
     const src = path.join(directory, "src")
@@ -2605,7 +3552,7 @@ print("SAW=" + str(found))
     }
   })
 
-  it("removes the worktree when the check exits early", () => {
+  it.skipIf(posixOnly)("removes the worktree when the check exits early", () => {
     const result = bashHere(`
       set -euo pipefail
       source scripts/isolated-check.sh
@@ -2635,7 +3582,7 @@ print("SAW=" + str(found))
     expect(publish).toContain("Allow user namespaces")
   })
 
-  it("uses independent signed Ubuntu mirrors and stops on update failure", () => {
+  it.skipIf(posixOnly)("shares independent signed Ubuntu mirrors between tests and coverage and stops on update failure", () => {
     const yaml = fs.readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8")
     const body = yaml.match(/- &zsh-step\n +name: Install zsh\n +run: \|\n((?: {10}[^\n]*\n|\n)+)/)?.[1]
     expect(body).toBeDefined()
@@ -2679,7 +3626,7 @@ print("SAW=" + str(found))
     }
   })
 
-  it("runs a command when no tools or environment names are passed", () => {
+  it.skipIf(posixOnly)("runs a command when no tools or environment names are passed", () => {
     const src = fs.mkdtempSync(path.join(os.tmpdir(), "review-empty-arrays-"))
     try {
       const result = bash(["scripts/isolate-run.sh", "--src", src, "--", "/usr/bin/true"])
@@ -2689,7 +3636,7 @@ print("SAW=" + str(found))
     }
   })
 
-  it("lets the command write its source, home, temp directory and /dev/null from the default temp root", () => {
+  it.skipIf(posixOnly)("lets the command write its source, home, temp directory and /dev/null from the default temp root", () => {
     // os.tmpdir() is a symlink on macOS. A profile naming the link denied every
     // write and the working directory while the run still exited 0.
     const src = fs.mkdtempSync(path.join(os.tmpdir(), "review-writable-"))
@@ -2886,7 +3833,7 @@ else:
   })
 })
 
-describe("effective opencode permissions", () => {
+describe.skipIf(posixOnly)("effective opencode permissions", () => {
   it("denies env files, sibling temp directories, and symlink targets", () => {
     const parent = fs.mkdtempSync(path.join(os.tmpdir(), "permission-order-"))
     const directory = path.join(parent, "checkout")
@@ -2958,7 +3905,7 @@ describe("effective opencode permissions", () => {
   })
 })
 
-describe("live test deadlines and cleanup", () => {
+describe.skipIf(posixOnly)("live test deadlines and cleanup", () => {
   it("reports a missing deadline command instead of a command-not-found failure", () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "live-no-timeout-"))
     const bin = path.join(directory, "bin")
@@ -3271,7 +4218,7 @@ wait
 // kill(pid) or subprocess.terminate() does. A process-group signal also
 // reaches the boundary directly and does not show whether the script passes
 // the cancellation on before its cleanup runs.
-describe("pid-targeted cancellation", () => {
+describe.skipIf(posixOnly)("pid-targeted cancellation", () => {
   const pause = () => new Promise((resolve) => setTimeout(resolve, 50))
 
   // Visible to ps on the host for both the Linux namespace and macOS sandbox.

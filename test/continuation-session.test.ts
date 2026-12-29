@@ -1,6 +1,8 @@
 import { describe, it, expect, afterEach } from "bun:test"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
+import { canSymlinkFiles } from "./platform.js"
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import { sessionManager, type CursorSession } from "../src/session.js"
 import { findContinuationSession, deliverContinuationResults, extractTrailingToolResults, hasApprovedUncorrelatedPlanStageResult, rememberMirroredTodos, refreshHeldSessionToolCatalog, resetTurnStateForTests, snapshotMirroredTodosBySession, decodeTrailingToolImages } from "../src/language-model.js"
@@ -14,6 +16,7 @@ import { runHistoryImages } from "../src/protocol/sent-history-images.js"
 import {
   captureCursorShellResult,
   captureCursorShellFailure,
+  consumeCursorShellResult,
   registerCursorShellCall,
   resetCursorShellCalls,
 } from "../src/shell-timeout.js"
@@ -354,6 +357,57 @@ describe("extractTrailingToolResults", () => {
     expect(extractTrailingToolResults(unmarked).map((r) => r.media)).toEqual([undefined, undefined, [shot]])
   })
 
+  const contentResult = (execId: number, toolName: string, text: string) => ({
+    role: "tool",
+    content: [{ type: "tool-result", toolCallId: `cursor_live_${execId}`, toolName, output: { type: "content", value: [{ type: "text", text }] } }],
+  })
+  const readStep = (value: string, file: Record<string, unknown>) => [
+    contentResult(6, "read", value),
+    { role: "user", content: [{ type: "text", text: "Attached media from tool result:" }, file] },
+  ] as LanguageModelV3CallOptions["prompt"]
+  const png = { type: "file", mediaType: "image/png", data: "iVBORw0KGgo=", filename: "shot.png" }
+  const pdf = { type: "file", mediaType: "application/pdf", data: "JVBERi0=", filename: "doc.pdf" }
+
+  it.each([
+    ["Image read successfully", png],
+    ["PDF read successfully", pdf],
+    ["Image read successfully: /work/shots/shot one [v2].png [image/png]", png],
+    ["Image read successfully: shot.webp [image/webp]", png],
+    ["PDF read successfully: /work/doc.pdf [application/pdf]", pdf],
+  ])("attributes a media read's file for read text %j", (value, file) => {
+    expect(extractTrailingToolResults(readStep(value, file))[0]?.media).toEqual([file])
+    const several = extractTrailingToolResults([toolMsg("live", 1), ...readStep(value, file)] as LanguageModelV3CallOptions["prompt"])
+    expect(several.map((r) => r.media)).toEqual([undefined, [file]])
+  })
+
+  it.each([
+    "Image read successfully: /work/shot.png",
+    "Image read successfully: /work/shot.png [image/png] and more",
+    "Image read successfully [image/png]",
+    "PDF read successfully: /work/doc.pdf [image/png]",
+    "Image read successfully: /work/doc.pdf [application/pdf]",
+    "Audio read successfully: /work/a.mp3 [audio/mpeg]",
+    // OpenCode 2.6.4 keeps media the model cannot take and says so in the text.
+    'PDF read successfully: /work/doc.pdf [application/pdf]ERROR: Cannot read "/work/doc.pdf" (this model does not support pdf input). Inform the user.',
+    'Audio read successfully: /work/a.wav [audio/wav]ERROR: Cannot read "/work/a.wav" (this model does not support audio input). Inform the user.',
+    "Image read successfully.\nIt shows a cat",
+  ])("leaves trailing media unattributed for read text %j", (value) => {
+    expect(extractTrailingToolResults(readStep(value, png))[0]?.media).toBeUndefined()
+    const several = extractTrailingToolResults([toolMsg("live", 1), ...readStep(value, png)] as LanguageModelV3CallOptions["prompt"])
+    expect(several.map((r) => r.media)).toEqual([undefined, undefined])
+  })
+
+  it("splits one media message across OpenCode 2.6.4 image and PDF reads and a media-only result", () => {
+    const badge = { type: "file", mediaType: "image/png", data: "YmFkZ2U=" }
+    const step = [
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "cursor_live_1", toolName: "parity_get_status_badge", output: { type: "text", value: "Media attached in the following user message." } }] },
+      contentResult(2, "read", "Image read successfully: shot.png [image/png]"),
+      contentResult(3, "read", "PDF read successfully: /work/doc.pdf [application/pdf]"),
+      { role: "user", content: [{ type: "text", text: "Attached media from tool result:" }, badge, png, pdf] },
+    ] as LanguageModelV3CallOptions["prompt"]
+    expect(extractTrailingToolResults(step).map((r) => r.media)).toEqual([[badge], [png], [pdf]])
+  })
+
   it("keeps plan-mode reminders off the tool result while attributing trailing media", () => {
     const image = { type: "file", mediaType: "image/png", data: "iVBORw0KGgo=", filename: "shot.png" }
     const read = {
@@ -474,6 +528,88 @@ describe("deliverContinuationResults", () => {
     expect(live.pending.has(7)).toBe(false)
   })
 
+  it("releases a finished direct MCP background shell without rewriting its mcp_result", async () => {
+    const root = fs.mkdtempSync(path.join(fs.realpathSync(process.env.TMPDIR || "/tmp"), "cursor-mcp-deliver-"))
+    try {
+      const terminals = path.join(root, "terminals")
+      fs.mkdirSync(terminals)
+      const outputFile = path.join(root, "sh_mcpd1.out")
+      fs.writeFileSync(outputFile, "1\n")
+      const writes: Uint8Array[] = []
+      const live = fakeSession("mcp-bg-deliver")
+      live.stream.write = (frame: Uint8Array) => { writes.push(frame) }
+      const execId = 21
+      const metadata = {
+        mcp_shell: true,
+        command: "sleep 30",
+        working_directory: root,
+        terminals_folder: terminals,
+        session_key: "ses_mcp_deliver",
+      }
+      sessionManager.registerPending(execId, live, "mcp_result", "shell", false, metadata)
+      const toolCallId = `cursor_mcp-bg-deliver_${execId}`
+      registerCursorShellCall(toolCallId, metadata)
+      const raw = [
+        "Command moved to the background (shell ID: sh_mcpd1).",
+        "PID: 4321",
+        `Output is streaming to: ${outputFile}`,
+      ].join("\n")
+      captureCursorShellResult(toolCallId, raw, {
+        status: "running",
+        shellID: "sh_mcpd1",
+        pid: 4321,
+        fullOutputPath: outputFile,
+      })
+
+      expect(await deliverContinuationResults(live, [{
+        toolCallId, sessionId: live.sessionId, execId, toolName: "shell", output: raw,
+      }])).toBe(live)
+
+      const exec = writes
+        .map(frame => decodeMessage<any>("AgentClientMessage", frame).exec_client_message)
+        .find(message => message?.mcp_result)
+      expect(exec?.mcp_result.success.content[0].text.text).toBe(raw)
+      // Delivery consumed the tracked call: nothing is left for a later consume.
+      const after = consumeCursorShellResult(toolCallId, raw)
+      expect(after.outcome).toBeUndefined()
+      expect(after.output).toBe(raw)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it("releases an aborted direct MCP background shell's tracking state", async () => {
+    const root = fs.mkdtempSync(path.join(fs.realpathSync(process.env.TMPDIR || "/tmp"), "cursor-mcp-abort-"))
+    try {
+      const terminals = path.join(root, "terminals")
+      fs.mkdirSync(terminals)
+      const live = fakeSession("mcp-bg-abort")
+      live.stream.write = () => {}
+      const execId = 22
+      const metadata = {
+        mcp_shell: true,
+        command: "sleep 30",
+        working_directory: root,
+        terminals_folder: terminals,
+        session_key: "ses_mcp_abort",
+      }
+      sessionManager.registerPending(execId, live, "mcp_result", "shell", false, metadata)
+      live.pending.get(execId)!.aborted = true
+      const toolCallId = `cursor_mcp-bg-abort_${execId}`
+      registerCursorShellCall(toolCallId, metadata)
+      captureCursorShellResult(toolCallId, "partial output", { status: "running", shellID: "sh_mcpd2" })
+
+      expect(await deliverContinuationResults(live, [{
+        toolCallId, sessionId: live.sessionId, execId, toolName: "shell", output: "partial output",
+      }])).toBe(live)
+
+      const after = consumeCursorShellResult(toolCallId, "partial output")
+      expect(after.outcome).toBeUndefined()
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it("delivers a read image as ReadSuccess.data on the held Run", async () => {
     const writes: Uint8Array[] = []
     const live = fakeSession("image-read")
@@ -575,8 +711,8 @@ describe("deliverContinuationResults", () => {
 
   it("upgrades a host-authorized external edit read to complete content", async () => {
     const writes: Uint8Array[] = []
-    const root = fs.mkdtempSync(path.join("/tmp", "cursor-edit-workspace-"))
-    const externalRoot = fs.mkdtempSync(path.join("/tmp", "cursor-edit-authorized-"))
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-edit-workspace-"))
+    const externalRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-edit-authorized-"))
     const target = path.join(externalRoot, "large.ts")
     const source = `${"export const line = true\n".repeat(3000)}export const tail = true\n`
     fs.writeFileSync(target, source)
@@ -614,8 +750,8 @@ describe("deliverContinuationResults", () => {
     }
   })
 
-  it.each(["symlink", "replacement"])("does not upgrade an authorized read after a %s swaps its target", async kind => {
-    const root = fs.mkdtempSync("/tmp/cursor-edit-swapped-")
+  it.each(canSymlinkFiles ? ["symlink", "replacement"] : ["replacement"])("does not upgrade an authorized read after a %s swaps its target", async kind => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-edit-swapped-"))
     try {
       const target = path.join(root, "target.txt")
       const secret = path.join(root, "secret.txt")
@@ -645,7 +781,7 @@ describe("deliverContinuationResults", () => {
   })
 
   it.each(["permission_denied", "rejected", "interrupted"] as const)("does not upgrade a correlated read marked %s without error text", async failure => {
-    const root = fs.mkdtempSync("/tmp/cursor-edit-read-status-")
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-edit-read-status-"))
     const target = path.join(root, "target.txt")
     fs.writeFileSync(target, "must-not-disclose")
     try {
@@ -667,7 +803,7 @@ describe("deliverContinuationResults", () => {
   })
 
   it.each(["The user denied this read", "read failed", ""])("never upgrades a failed correlated workspace read (%s)", async failure => {
-    const root = fs.mkdtempSync("/tmp/cursor-edit-denied-")
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-edit-denied-"))
     const target = path.join(root, "secret.txt")
     fs.writeFileSync(target, "must-not-disclose")
     try {
@@ -1126,5 +1262,46 @@ describe("refreshHeldSessionToolCatalog", () => {
       mergedConfig: { mcp: {} },
     })
     expect(next.reused).toBe(true)
+  }))
+
+  it("keeps a local plugin the config opts out of out of the overlay it grows", () => withTempHostCache(async () => {
+    const workspace = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "cursor-held-plugins-"))
+    const prevXdgConfig = process.env.XDG_CONFIG_HOME
+    process.env.XDG_CONFIG_HOME = path.join(workspace, "xdg")
+    try {
+      fs.mkdirSync(path.join(workspace, ".opencode", "plugins"), { recursive: true })
+      fs.writeFileSync(path.join(workspace, ".opencode", "plugins", "zeta.js"), "export {}")
+      const mergedConfig = { mcp: {}, plugins: ["-zeta"] }
+      const live = fakeSession("plugin-optout-grow")
+      live.openCodeSessionId = "ses_plugin_optout_grow"
+      live.configuredPlugins = { plugins: mergedConfig.plugins }
+      const schema = { type: "object", properties: {} }
+      const call = (names: string[]) => ({
+        prompt: [],
+        tools: names.map((name) => ({ type: "function", name, description: name, inputSchema: schema })),
+      }) as LanguageModelV3CallOptions
+      live.requestContext = { env: { workspace_paths: [workspace] } }
+      await refreshHeldSessionToolCatalog(live, call(["read"]))
+      const first = await getOrBuildRequestContext(live.conversationId, {
+        workspaceRoot: workspace,
+        tools: live.toolCatalog,
+        conversationId: live.conversationId,
+        mergedConfig,
+      })
+      expect(first.context.hooks_additional_context).toBeUndefined()
+      await refreshHeldSessionToolCatalog(live, call(["read", "github_get_me"]))
+      const next = await getOrBuildRequestContext(live.conversationId, {
+        workspaceRoot: workspace,
+        tools: live.toolCatalog,
+        conversationId: live.conversationId,
+        mergedConfig,
+      })
+      expect(next.context.hooks_additional_context).toBeUndefined()
+      expect(next.reused).toBe(true)
+    } finally {
+      if (prevXdgConfig === undefined) delete process.env.XDG_CONFIG_HOME
+      else process.env.XDG_CONFIG_HOME = prevXdgConfig
+      fs.rmSync(workspace, { recursive: true, force: true })
+    }
   }))
 })

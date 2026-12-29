@@ -3,6 +3,8 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { buildSubject } from "./build-subject.js"
+import { posixOnly } from "./platform.js"
 
 const root = path.resolve(import.meta.dir, "..")
 const script = path.join(root, "scripts/review-compaction-contracts.mjs")
@@ -30,10 +32,12 @@ test("compaction contracts accept this tree", () => {
   expect(result.stdout).toContain("COMPACTION_CONTRACT=provisional-field:passed")
   expect(result.stdout).toContain("COMPACTION_CONTRACT=classic-entrypoint:passed")
   expect(result.stdout).toContain("COMPACTION_CONTRACT=opencode2-entrypoint:passed")
+  expect(result.stdout).toContain("COMPACTION_CONTRACT=classic-edit-rows:passed")
+  expect(result.stdout).toContain("COMPACTION_CONTRACT=opencode2-edit-rows:passed")
   expect(result.stdout.trimEnd()).toEndWith("REVIEW_CONTRACT_COMPLETE=COMPACTION_CONTRACTS:passed")
 })
 
-test("live compaction follows the live trust rule and a compaction diff", () => {
+test.skipIf(posixOnly)("live compaction follows the live trust rule and a compaction diff", () => {
   const base = "b".repeat(40)
   const head = "a".repeat(40)
   const invoke = (diff: string | null, trust: boolean, extra: Record<string, string> = {}) => spawnSync("bash", ["-c", `
@@ -58,7 +62,7 @@ test("live compaction follows the live trust rule and a compaction diff", () => 
           fi
           ;;
         *merge-base*) printf '%s\\n' "$BASE_SHA" ;;
-        *diff*scripts/generate-cursor-pricing.ts*|*diff*src/shell-native.ts*) return 0 ;;
+        *diff*scripts/generate-cursor-pricing.ts*|*diff*src/shell-native.ts*|*diff*src/early-tool-rows.ts*|*diff*src/image-staging.ts*|*diff*src/image-input.ts*|*diff*src/errors.ts*|*diff*src/context/dynamic-catalog.ts*) return 0 ;;
         *diff*) [[ "$DIFF_NAMES" != unavailable ]] && printf '%s\\n' "$DIFF_NAMES" ;;
         *) return 1 ;;
       esac
@@ -99,8 +103,10 @@ test("live compaction follows the live trust rule and a compaction diff", () => 
   expect(docs.stdout).not.toContain("COMPACTION_INVOKED")
   expect(docs.stdout).not.toContain("test-only-no-credential")
 
+  // A needed live run that did not happen exits 3, not 0.
   const untrusted = invoke("src/language-model.ts", false)
-  expect(untrusted.status, untrusted.stderr).toBe(0)
+  expect(untrusted.status, untrusted.stderr).toBe(3)
+  expect(untrusted.stdout).toContain("live_needed=LIVE_COMPACTION")
   expect(untrusted.stdout).toContain("LIVE_COMPACTION=skipped")
   expect(untrusted.stdout).not.toContain("COMPACTION_INVOKED")
 
@@ -122,7 +128,7 @@ test("live compaction follows the live trust rule and a compaction diff", () => 
       expect(history.stdout + history.stderr, changed).not.toContain("test-only-no-credential")
 
       const withheld = invoke(changed, false)
-      expect(withheld.status, `${changed}\n${withheld.stdout}\n${withheld.stderr}`).toBe(0)
+      expect(withheld.status, `${changed}\n${withheld.stdout}\n${withheld.stderr}`).toBe(3)
       expect(withheld.stdout, changed).toContain("LIVE_COMPACTION=skipped")
       expect(withheld.stdout, changed).toContain("CURSOR_API_KEY was not passed")
       expect(withheld.stdout, changed).not.toContain("COMPACTION_INVOKED")
@@ -185,7 +191,37 @@ test("compaction contracts fail when the prepend cap or the summarize action cha
   }
 })
 
-test("compaction contracts flag independent import failures even when ordinary replies work", () => {
+test("edit row contracts fail on each major when a row separates a call from its output or stays a call", () => {
+  const directory = copySubject()
+  try {
+    for (const [file, scenario, unaffected, mutations] of [
+      ["src/classic-tool-results.ts", "classic-edit-rows", "opencode2-edit-rows", [
+        ["else parts.splice(firstCall++, 0, row)", "else parts.push(row)", "separates a host call"],
+        ["providerID === CURSOR_PROVIDER_ID) return [...messages]", "providerID) return [...messages]", "still a tool call"],
+      ]],
+      ["src/opencode2/tool-results.ts", "opencode2-edit-rows", "classic-edit-rows", [
+        ["else replay.splice(firstCall++, 0, row)", "else replay.push(row)", "separates a host call"],
+        ["return replayCursorRows(msg, msg.content)", "return msg", "still a tool call"],
+      ]],
+    ] as const) {
+      const target = path.join(directory, file)
+      const source = fs.readFileSync(target, "utf8")
+      for (const [before, after, reason] of mutations) {
+        expect(source.split(before), before).toHaveLength(2)
+        fs.writeFileSync(target, source.replace(before, after))
+        const result = run(directory)
+        expect(result.status, result.stdout + result.stderr).toBe(1)
+        expect(result.stderr).toMatch(new RegExp(`COMPACTION_CONTRACT=${scenario}:failed .*${reason}`))
+        expect(result.stdout).toContain(`COMPACTION_CONTRACT=${unaffected}:passed`)
+      }
+      fs.writeFileSync(target, source)
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test("compaction contracts flag independent import failures even when ordinary replies work", async () => {
   const directory = copySubject()
   try {
     const scratch = path.join(directory, "tmp")
@@ -200,8 +236,7 @@ test("compaction contracts flag independent import failures even when ordinary r
     delete env.CURSOR_API_KEY
     delete env.OPENCODE_AUTH_CONTENT
     for (const file of ["tsconfig.json", "package.json"]) fs.copyFileSync(path.join(root, file), path.join(directory, file))
-    const build = spawnSync(process.execPath, ["run", "build"], { cwd: directory, encoding: "utf8", timeout: 45_000, env })
-    expect(build.status, build.stdout + build.stderr).toBe(0)
+    await buildSubject(directory, env)
     const runRetryContract = () => spawnSync("node", [path.join(root, "scripts/review-compaction-retry.mjs"), directory], {
       cwd: root, encoding: "utf8", timeout: 20_000, env,
     })
@@ -210,6 +245,10 @@ test("compaction contracts flag independent import failures even when ordinary r
     for (const scenario of [
       "opencode2-foreground-hook", "import-replay-classic", "import-replay-hook", "import-setup-retry", "import-setup-shared-budget",
       "import-stop-during-backoff", "import-discarded-finish", "import-failed-refusal",
+      "switch-own-repeat", "switch-same-words", "switch-same-request", "switch-classic-kept-tail",
+      "switch-classic-after-summary", "switch-modern-summary", "switch-modern-after-summary",
+      "switch-classic-other-summary", "switch-classic-same-request", "switch-modern-same-request",
+      "pending-modern", "pending-classic", "stopped-classic", "stopped-modern", "pending-quoted-classic",
     ]) {
       expect(baseline.stdout).toContain(`COMPACTION_RETRY_CONTRACT=${scenario}:passed`)
     }
@@ -221,18 +260,34 @@ test("compaction contracts flag independent import failures even when ordinary r
       ["initialSession: await openInitialImport()", "initialSession: await openImport()"],
       ["await sleepForRetry(delayMs, retryOwner)", "await new Promise((resolve) => setTimeout(resolve, delayMs))"],
       ["if (streamClosed || !controller)", "if (!controller) return true;\n        if (streamClosed)"],
-      ["throw new CursorProtocolError(err.message, { code: RUN_REPLY_FAILED, cause: err });", "return;"],
+      ['await rejectExec(parsed, reason, "allowTools=false");',
+        'try { await rejectExec(parsed, reason, "allowTools=false"); } catch (error) { if (!controller) return; throw error; }'],
     ] as const
     let subject = source
     for (const [before, after] of regressions) {
-      expect(subject.split(before)).toHaveLength(2)
+      expect(subject.split(before), before).toHaveLength(2)
       subject = subject.replace(before, after)
     }
     fs.writeFileSync(file, subject)
 
+    // Reintroduce #319's joined-text matcher in the disposable build. It
+    // crosses part boundaries and also erases examples in the user's text.
+    const provenance = path.join(directory, "dist/protocol/turn-provenance.js")
+    const original = fs.readFileSync(provenance, "utf8")
+    const joined = original.replace(" && !isSystemReminder(part.text)", "")
+      .replace("normalizeText(text);", String.raw`normalizeText(text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, ""));`)
+    expect(joined).not.toBe(original)
+    fs.writeFileSync(provenance, joined)
     const result = runRetryContract()
+    fs.writeFileSync(provenance, original)
     expect(result.status, result.stderr).toBe(1)
     expect(result.stdout).toContain("COMPACTION_RETRY_CONTRACT=import-replay-hook:passed")
+    expect(result.stdout).toContain("COMPACTION_RETRY_CONTRACT=pending-modern:passed")
+    expect(result.stdout).toContain("COMPACTION_RETRY_CONTRACT=pending-classic:passed")
+    for (const host of ["classic", "modern"]) {
+      expect(result.stderr).toContain(`COMPACTION_RETRY_CONTRACT=stopped-${host}:failed compaction replayed the stopped request`)
+    }
+    expect(result.stderr).toContain("COMPACTION_RETRY_CONTRACT=pending-quoted-classic:failed compaction dropped a different request")
     for (const scenario of [
       "import-setup-retry", "import-setup-shared-budget", "import-stop-during-backoff", "import-discarded-finish", "import-failed-refusal",
     ]) {
@@ -254,9 +309,10 @@ test("compaction contracts flag independent import failures even when ordinary r
   } finally {
     fs.rmSync(directory, { recursive: true, force: true })
   }
-}, 60_000)
+  // The build limit plus all three contract runs at theirs.
+}, 180_000)
 
-test("isolated review boundary stages node-tmpdir.mjs alongside contract probes", () => {
+test.skipIf(posixOnly)("isolated review boundary stages node-tmpdir.mjs alongside contract probes", () => {
   const result = spawnSync("bash", ["-c", `
     set -euo pipefail
     source scripts/isolated-check.sh
@@ -270,6 +326,8 @@ test("isolated review boundary stages node-tmpdir.mjs alongside contract probes"
       local host="\${bind%%:*}" dest="\${bind#*:}"
       printf 'DEST=%s\\n' "$dest"
       test -f "$host/scripts/review-compaction-retry.mjs"
+      test -f "$host/scripts/review-mcp-name-contracts.mjs"
+      test -f "$host/scripts/review-helper-isolation-contracts.mjs"
       test -f "$host/test/node-tmpdir.mjs"
       echo STAGED_OK
     }

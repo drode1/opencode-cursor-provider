@@ -19,6 +19,14 @@ These are failure lessons shared by both hosts, not a replacement for
 - **Measure behavior, not presence.** A truncation flag reached the wire but was
   ignored. Use an A/B fixture that cannot reveal the answer independently;
   model claims about its prompt are not evidence.
+  The live error check accepted a provider retry as a host retry because
+  both sent two Runs. Match the interrupted and completed pump attempts to
+  the session (`live error scenario` in `test/review-scripts.test.ts`).
+  A history rebuild also passed with a corrupt read reply and missing partial
+  answer. Match the checked Run to the reopen and verify the delivered result
+  separately from the ordered history the next Run receives.
+  An interrupted certificate setup also left the stand-in's helper running
+  before the caller could own it. Startup owns cleanup until it returns.
 - **Inspect the encoded payload.** A pre-encoder counter included a dropped
   history entry. Matching limits on two layers also misattributed truncation;
   follow the data before blaming a boundary.
@@ -28,6 +36,14 @@ These are failure lessons shared by both hosts, not a replacement for
 - **Observe races while active.** Completed-file checks missed transient growth;
   a shell trace disproved a lost-TERM diagnosis. Stress the producer and inspect
   its actual wait/state transitions (`test/terminal-runner.test.ts`).
+- **Keep the live failure before deleting its session.** `scripts/live-shell.py`
+  printed only a generic compaction or probe failure and then removed the
+  temporary session, so the host error and transcript were gone. Print the
+  compaction error, probe state, summarize trace, redacted transcript and
+  process tree before cleanup (`test/review-scripts.test.ts`). Capture that
+  tree with `ps` keywords Linux and macOS both accept: `command`, not `cmd`,
+  and no column width. macOS rejected `wchan:24` and `cmd`, so the failed-run
+  evidence test lost the process tree.
 - **A provider completion trace can precede durable host state.** The compaction
   eval could stop OpenCode before it stored the summary, or read the previous
   summary after a failed second compaction. Pin the host session, require a new
@@ -66,6 +82,16 @@ These are failure lessons shared by both hosts, not a replacement for
 - **Aliases need execution mappings and capability flags.** Wording alone did
   not prevent native web/resource collisions. Unknown underscore names are not
   MCP server ids (`resolveToolServerIdentity`, `test/tools.test.ts`).
+  An MCP tool can repeat its server prefix, contain a dash or end in a web
+  alias. Splitting a combined name or matching a suffix routed calls to a
+  different tool. Protect exact host ids from suffix guesses after resolving
+  explicit aliases (`test/opencode2-mcp-direct.test.ts`,
+  `test/display-bridge-pump.test.ts`). A review that only round-trips
+  `provider_identifier` plus `tool_name`, or a live MCP run whose servers
+  only offer ordinary `echo` tools, missed those names. Independent
+  `MCP_NAME_CONTRACTS` and a live call with the advertised identity and with
+  the combined name alone cover them (`scripts/review-mcp-name-contracts.mjs`,
+  `scripts/live-mcp.py`).
   Producer-local uniqueness also misses host control ids. PR #183's short
   effort aliases admitted the schema-valid value `default`, which both hosts
   interpret as no explicit variant. Its equal-settings assertions never
@@ -125,6 +151,14 @@ These are failure lessons shared by both hosts, not a replacement for
   The reverse also holds: Cursor's in-turn summary frames (#9-#11) were unknown
   members, so every drop while Cursor condensed an oversized seed was final. They
   reach the conversation only through a later checkpoint (#226).
+  A new field inside a known member does the same: a message id on text deltas
+  made every Run that wrote text final when cut, while no Cursor CLI or IDE
+  descriptor named it (#330). Every fixture and the review stand-in wrote text
+  with the provider's own encoder, which cannot send an unnamed field, so all of
+  them passed. Write such frames as raw bytes (`scripts/lib/cursor-frames.mjs`)
+  and read `LIVE_FRAMES` from the live test for layouts not recognized yet.
+  A clean report alone could also mean Cursor omitted the field. Check
+  `LIVE_TEXT_DELTA` for direct evidence that a valid text delta carried it.
 - **Apply protobuf defaults deliberately.** Omitted scalars may mean zero, while
   protobufjs encodes explicitly owned zero values; omission assertions need raw
   field inspection or sparse decoding. Fragmented varints also need a streaming
@@ -198,6 +232,10 @@ These are failure lessons shared by both hosts, not a replacement for
   eligible checkpoint only behind the replay barrier; a late tool result needs
   history recovery because `resume_action` re-requests that tool
   (`pumpWithRecovery`, `test/parallel-pump.test.ts`).
+  A checkpoint resume also repeated an entire streamed answer across
+  different delta boundaries. Flushing a matching prefix on disconnect
+  corrupted the next resume's comparison. Test a second drop, a normal
+  turn end with a shorter reply, divergence and the no-progress guard (`test/session-generate.test.ts`, `test/run-interruption.test.ts`).
 - **A replay the provider must refuse can still be the host's to retry.**
   Making every suppressed replay final ended a turn whose Run dropped after
   only reasoning; its request reached Cursor only with the next message
@@ -245,7 +283,7 @@ These are failure lessons shared by both hosts, not a replacement for
   read the frame's `message_id` before attributing it. Match the echo to the
   Run's own injection and check at rebuild time that the seeded prompt holds
   it; also exempt a failed attempt whose only barriers were such echoes
-  (`replayBarrierEchoesOnly`, `test/early-steer.test.ts`,
+  (`replayBarrierRebuildable`, `test/early-steer.test.ts`,
   `test/run-error-host.test.ts`).
   That fix's tests had no Cursor-side wait, so the live AwaitShell case still
   failed (`missing-host-results`): the history check required a host result for
@@ -271,6 +309,12 @@ These are failure lessons shared by both hosts, not a replacement for
   the result must belong to the requested task (`cursorWaitArgs`;
   `test/replay-safety.test.ts`, `soft-denied-*` and `await-*` in
   `test/run-error-host.test.ts`).
+  Cursor's writes of large output to `agent-tools/` were the next such exec
+  ([#336](https://github.com/oakimov/cursor-opencode-provider/issues/336)). They
+  carry the call id of the call whose output they store, so an exempted write
+  must not count as that call's owner: it would pass off a call Cursor ran itself
+  as held by history. Check the claim in both places that read it
+  (`claimsCall`), and keep reads of the file refused.
   A failed replacement open moves a Run's injected notes into the deferred
   store before retrying. The rebuild guard must recognize that retained copy
   too: recomputing recovery from the emptied injection registry otherwise
@@ -351,7 +395,17 @@ These are failure lessons shared by both hosts, not a replacement for
   a helper despite carrying the parent's pending result. Reconcile that result
   first; isolate genuine helpers (`test/fresh-turn-drain.test.ts`). An empty
   catalog is a helper too: OpenCode 2.x's tool-less call during a running shell
-  cancelled the parent Run (`test/lifecycle-isolation-run.test.ts`).
+  cancelled the parent Run. Reopening a helper as a normal turn replaced the
+  parent's checkpoint, and a title with the same user text spent its retry
+  allowance. Preserve the helper decision across offline setup retries even
+  if the parent finishes. A summary retry must keep exactly the tool results
+  its initial seed needed, including those from an unfinished drain. Check the
+  seed and the parent's next Run after restart
+  (`test/lifecycle-isolation-run.test.ts`). A review that only isolated the
+  first helper attempt missed the retry, the smaller catalog, the lookup
+  race, the late result and the shared budget. Independent
+  `HELPER_ISOLATION_CONTRACTS` cover those retries
+  (`scripts/review-helper-isolation-contracts.mjs`).
 - **Drain before replacing a held Run.** Cancellation preserves warmth only with
   a valid terminal acknowledgement and fresh checkpoint. An incomplete drain
   must rebuild without losing the new request (`test/host-interrupt.test.ts`).
@@ -441,6 +495,20 @@ These are failure lessons shared by both hosts, not a replacement for
   delivered and clear it when a checkpoint holds it (`unsavedResults`). Keep a
   turn that ended apart: it resumes warm, and only a compaction imports. Do not
   stand in the host-rewrite mark for it; that drops the lost request and steers.
+  `unsavedResults` covers only results Cursor received. One that finished after
+  its Run was lost reaches no Run, and the continuation rebuild misses it once a
+  user message follows
+  ([#337](https://github.com/oakimov/cursor-opencode-provider/issues/337)).
+  Remember the calls when the Run closes, by close reason. The rebuild itself can
+  fail before its first checkpoint, and an ordinary turn without a checkpoint
+  seeds no tool results, so mark the new conversation until one arrives
+  (`src/lost-run-calls.ts`, `test/run-error-host.test.ts`).
+  A rebuild that seeded only the last step's results lost the earlier ones, since
+  a rebuilt conversation holds nothing else: seed every step's. And check a rule
+  about interrupted calls on both real hosts, with a shell: 2.x marks other tools'
+  results `aborted` but reports a stopped shell as an ordinary failure
+  (`isStoppedShellFailure`), and 1.x marks none, so its plugin names the calls
+  before the prompt hides them (`CURSOR_INTERRUPTED_CALLS_OPTION`).
 - **Predict the tool the remap will produce.** An announced edit on a new file
   becomes `write`; predicting `edit` showed a failed row beside every created
   file. An empty file has no text to replace, so it stays `write` too. A
@@ -476,6 +544,18 @@ These are failure lessons shared by both hosts, not a replacement for
   `test/activity.test.ts`, `test/session.test.ts`).
 
 ## Planning and file mutations
+
+- **An open generation and a unique owner answer different questions.** Two
+  outstanding calls lost collision protection because neither could own the
+  write. A capped map also evicted the first actual path before delivery.
+  A retry can change the permission target after staging. Keep the latest
+  attempt separate from the confirmed destination on that exec, and assert
+  the decoded failure path as well as the reason.
+  Test both hosts with overlapping calls and delay one receipt past later
+  saves (`test/input-image-write.test.ts`). Report those paths in the staged
+  form Cursor's write named, never the resolved realpath used for containment:
+  under a symlinked root (macOS `/var`) the receipt otherwise names another
+  path, and Linux-only CI cannot see it. Run such tests on macOS too.
 
 - **Concurrent host execution reorders a step.** An edit and a `git commit`
   in one step committed before the edit landed: both hosts run a step's calls
@@ -605,13 +685,19 @@ These are failure lessons shared by both hosts, not a replacement for
   polluted the real turn; soft-ack it without changing mode. Do not let a title
   turn write a plan (`test/switch-mode.test.ts`).
 - **Completion can change the display channel.** Guessing from block order
-  exposed ordinary reasoning and missed marked first blocks. Preserve optional
-  field presence and check the final host order in both streaming and generated
+  exposed ordinary reasoning and missed marked first blocks. An ordinary text
+  delta ends the guess: even two complete default blocks before it can both be
+  reasoning (#287). Preserve optional field presence and check the final host
+  order in both streaming and generated
   results (`test/narration.test.ts`, `test/generate-early-row.test.ts`).
   A final transcript could pass even when the explanation was missing while
   the question waited. An early setup check also missed a second plugin
   initialization after the answer. Check visibility and plugin setup at both
   points and reject ambiguous wire markers (`test/live_question_test.py`, `test/review-scripts.test.ts`).
+  A live `NARRATION_EVAL` of `inconclusive` means that host order matched and
+  the wire source was missing or ambiguous. Promotion stays unverified and the
+  isolated check continues; a wrong host order or a negative marker still fails
+  it (`scripts/narration-eval.mjs`).
 - **Tool-less narration can pollute the answer.** Give explicit context-only
   guidance and suppress narration before a refused call; otherwise it becomes
   the session title (`test/prompt-history.test.ts`).
@@ -719,6 +805,13 @@ These are failure lessons shared by both hosts, not a replacement for
   ended the Run. Give quiet plan completions their terminal outcome, and
   distinguish a settled result from a transport write that never reached
   terminal completion (`SessionManager.settleTurn`, `test/create-plan.test.ts`).
+  A parallel SwitchMode refusal hid a later plan write error behind the
+  execution decision. Take the save outcome from the writer itself, even
+  when the turn is already ending (`parallel SwitchMode` in the same suite).
+  Cursor also closed after the reply while receipt cleanup was still writing
+  to disk. Keep the final frames for the pump and skip cancellation on an
+  ended stream. Only a terminal frame can settle the result (`plan receipt
+  cleanup`).
 - **Empty tools are not compaction evidence.** Waiting for a sibling catalog
   stalled standalone titles. Tool-less Runs advertise empty tools; explicit
   compaction metadata controls reset (`resolveTurnToolState`).
@@ -790,9 +883,28 @@ These are failure lessons shared by both hosts, not a replacement for
   module that spawns, and `test/architecture.test.ts` (`only the subprocess
   module starts child processes`) keeps it so; `test/subprocess.test.ts` pins
   the options and the released Windows device-id derivation (`REG_SZ<guid>`).
-  Unit tests run on Linux only, so CI's `Windows child processes` job runs it
-  natively: a detached, console-less parent checks that its hidden children
+  CI's `Windows full test suite` job runs it natively: a detached, console-less parent checks that its hidden children
   get no console window while a plain control child does.
+- **POSIX file and process rules are not Windows'.** Three reports had one
+  cause (#293, #296, #299): code that only ever ran on POSIX. Windows refuses to
+  rename onto a file any handle has open, so snapshot, model and usage saves
+  failed while another copy read them. `src/fs-replace.ts` waits for such a
+  reader for a bounded time and is the only module that renames onto a file that
+  may be open (`test/architecture.test.ts`). Waiting is useless when the reader
+  itself waits for the writer, so an inspection closes its snapshot handle right
+  after reading on Windows (`endInspection`); POSIX keeps it, because an open
+  inode's number cannot be reused before the identity check. A path through a
+  file is `ENOENT` there, not `ENOTDIR`: ask for the nearest existing ancestor
+  instead of trusting the code. A deadline nothing enforces must not be
+  reported as one: without the POSIX adapter the host's timeout moves the
+  command to the background, so the result says it still runs. Codecov measures
+  Linux only, so decide the platform when called and test it with `onPlatform`
+  and `test/windows-files.ts`. After the invalid snapshot was already gone,
+  a Windows `rmdir` failure still aborted hydration. Leave a busy empty directory
+  to the next pass (`removeEmptyQuarantine`, `test/conversation-maintenance.test.ts`).
+  Windows CI could create symlinks while a contributor's account could not.
+  Directory fixtures use junctions. Only file-link cases depend on the probe
+  in `test/platform.ts`. Register cleanup before creating links.
 - **A diagnostic cap must retain the incident.** Erasing the whole debug log
   at its cap, including on restart, lost the preceding failure (#160).
   Regression tests exercise retained line-aligned tails, startup/reload and
@@ -810,6 +922,16 @@ These are failure lessons shared by both hosts, not a replacement for
   The three-process regression forces replacement while a stale inspector waits.
   See the [log recycling design](../../docs/cache-log-runbook.md#log-recycling-design)
   for the upstream policy and concurrency tradeoffs.
+- **Equal words do not prove who answered.** Both models ended a turn with
+  "done", so the latest answer passed for Cursor's and the old checkpoint
+  resumed without the other model's edit. A text match also needs the turn's
+  tool calls to be ours and the request it answered to be the recorded one.
+  A host note is stored as a user message but is no request, nor is the 2.x
+  summary message. Requests can repeat too ("ok" twice), so count how often the
+  text occurs; a compaction takes requests away, so counts from before it say
+  nothing (`answeredElsewhere`, `test/turn-provenance.test.ts`). Unit fixtures
+  agreed with each wrong rule: only live switches with repeated words and a
+  compaction between them showed it (`scripts/live-switch.py`).
 - **A restart snapshot is more than a checkpoint.** Bindings, reachable blobs,
   context, provenance, deferred notes and steer receipts must agree. Preserve
   all blobs if reachability is uncertain (`test/conversation-persistence.test.ts`).
@@ -1066,8 +1188,9 @@ These are failure lessons shared by both hosts, not a replacement for
   bind (`runs nested isolation with no capabilities and keeps ancestor binds read-only`).
   In the macOS question tests, a restricted PATH selected the Xcode Python
   launcher. The system Git launcher needed the same blocked library.
-  Resolve both executables before restricting their environment
-  (`questionCli`, `isolate_darwin_launched_file`).
+  Resolve both executables before restricting their environment. A local
+  fetch also invokes `git-upload-pack` by name, so preserve that helper too
+  (`questionCli`, `checkLive`, `isolate_darwin_launched_file`).
 - **`/usr/bin` is not where every Linux keeps its tools.** NixOS has only `env`
   there and `sh` in `/bin`, so the boundary and every test with a fixed
   `/usr/bin:/bin` failed. Detect it by the missing tools, not by `/nix/store`,
@@ -1107,7 +1230,11 @@ These are failure lessons shared by both hosts, not a replacement for
   background shell's marker PID leaves compound-command descendants alive;
   stop its tree and await exit (`test/background-spawn.test.ts`). A failed
   process listing or a writer surviving termination must fail cleanup, not
-  silently permit removal (`test/process-cleanup.test.ts`). Test log content
+  silently permit removal (`test/process-cleanup.test.ts`). `spawnSync`'s
+  timeout has the same gap: it stopped a copied build's bun parent while `tsc`
+  went on writing `dist/`. Build copies with `buildSubject`
+  (`test/build-subject.test.ts`), and never test against the root's `dist/`:
+  CI runs tests before building it. Test log content
   separately from its path-bearing diagnostic header (`test/debug.test.ts`).
   A fixture writer that opens its file with create can bring it back between
   a remover's unlink and rmdir: the review fixture's defective runner then
@@ -1138,7 +1265,10 @@ These are failure lessons shared by both hosts, not a replacement for
   subprocess fixtures
   cover long, short and invalid settings while preserving explicit test-owned
   overrides and child-writer inheritance (`test/test-isolation.test.ts`).
-- **Match CI environments.** Narrow PATH fixtures omitted mkdir. Queued
+- **Match CI environments.** Narrow PATH fixtures omitted mkdir. The model
+  switch test hid OpenCode by narrowing PATH and also lost the sandbox's
+  Python. The macOS launcher then failed before the script ran. Resolve the
+  interpreter first (`selectedPython` in `test/review-scripts.test.ts`). Queued
   publication tests once read Linux's `/proc/locks`, which macOS lacks;
   observe the test contender at the real `flock` call after its approval peek,
   while a separate holder owns the lock (`test/review-publish.test.ts`). Files of
@@ -1214,6 +1344,14 @@ These are failure lessons shared by both hosts, not a replacement for
   known failure in a truncated log cannot explain later work that never ran.
   Keep validating both host projections after a known failure. Early exit on
   1.x can conceal a different violation in 2.x for the same fixture.
+  The #313 review checked that `session.generate` changed no session state and
+  missed what the reused text-only mode did to its answer: unchanged branches
+  dropped text, pending user messages stayed behind, and a flag computed for the
+  first attempt was false on a resume. Give a mode's new caller its own contract
+  and check every read of the flag against it (`mode-reuse`, the `quiet-preview`
+  case in `test/review-eval.test.ts`). Score each defect alone and against
+  the fixed control. A finding about lost lines that mentioned an intact
+  queue earned credit for missing warnings too.
   Repair the review harness when that is the requested target,
   using the reviewed defect as evaluation evidence rather than turning the
   repair into a patch to the subject (`docs/pr-review.md`).
@@ -1277,10 +1415,13 @@ These are failure lessons shared by both hosts, not a replacement for
   Parse the `--paginate` JSON stream locally, including later-page receipts,
   and reject partial or malformed output before inferring no prior review
   (`publishes and recovers later-page receipts with gh that has no slurp flag`).
-  A re-review can change the verdict without changing the PR head. Keep the
-  reviewer's existing summary current instead of leaving an earlier clean
-  post beside a newer contradictory one. Bind the replacement to the existing
-  review id, author and body digest, then verify its body at that same id;
+  A re-review can change the verdict without changing the PR head, and a new
+  head is still the same pull request. Keep the reviewer's one summary current
+  by updating it in place, including when its commit is an earlier head.
+  Posting a second summary and marking the earlier one superseded left two
+  review comments. Bind the replacement to the existing
+  review id, author and body digest, then verify its body at that same id
+  (`updates a summary of another commit in place`).
   Summary-only edits then flattened anchored findings into prose: the updated
   #183/#184 payloads had empty inline arrays. Keep current-diff findings as
   native code comments, bind existing comment snapshots, and track/read back

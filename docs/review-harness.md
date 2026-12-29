@@ -30,10 +30,12 @@ It does **not** decide that a diff is correct; a human (or Cloud Agent following
    only an exact local `approve` lets `post` talk to GitHub. Artifacts live in
    gitignored `.review-artifacts/` (or `REVIEW_ARTIFACT_DIR`).
 4. **Optionally live-tests the plugin** — after a separate trust decision,
-   `--live` runs the reply smoke test and `--live-compaction` checks native
-   compaction on both majors with `CURSOR_API_KEY`. A trusted diff that touches
+   `--live` runs the reply smoke test. A trusted diff that touches compaction
+   (`CHECK_COMPACTION_PATHS`) checks native compaction on both majors with
+   `CURSOR_API_KEY`, also without `--live-compaction`. A trusted diff that touches
    background shells runs the [shell scenario](#native-shell-lifecycle) without
-   a flag.
+   a flag, and one that changes what the next model receives runs the
+   [model switch scenarios](#model-switch-scenarios).
 
 Trusted local edits use `scripts/test-harness.py` (full suite / Docker backend).
 That path is not the untrusted-PR boundary.
@@ -46,12 +48,22 @@ That path is not the untrusted-PR boundary.
 | `scripts/review-ledger.py` | private completion evidence |
 | `scripts/isolated-check.sh` / `isolate-run.sh` | untrusted PR checks |
 | `scripts/live-shell.py` | live completion across a restart, for parallel jobs and during compaction on OpenCode 1.x and 2.x; native job visibility, Stop, daemon handoff, and hard deadline on 2.x |
+| `scripts/live-switch.py` | live sessions switched between Cursor and a scripted strict model, and compacted by either, on both majors |
+| `scripts/live-image.py` | two generated images saved under one name on both majors: the first file is kept, the second is saved beside it, and Cursor is told where |
+| `scripts/live-read.py` | a PNG, a PDF and (2.x) a WAV read in one step through each major's native read tool, against a local Cursor stand-in: the image reaches Cursor with its read, the others as text |
+| `scripts/live-error.py` | Cursor errors before the stream opens and inside it, on both majors, against the same stand-in: a final one ends the turn after its one Run with Cursor's message and class, a transient one is sent again, a Run cut after a tool result, or lost while the host runs a command, is rebuilt from history |
+| `scripts/cursor-standin.mjs` | loopback stand-in for Cursor's API and agent host, used by `live-read.py`, `live-error.py` and `live-mcp.py`; it needs no account |
+| `scripts/live-mcp.py`, `scripts/mcp-standin.mjs` | MCP tools of four local servers on both majors: Cursor and another provider get the placement the host chose, and Cursor calls them directly and through Code Mode, including a tool whose own name repeats its server and a call that sends only the combined name |
+| `scripts/live-host-versions.txt` | the OpenCode releases every live run last passed on |
 | `scripts/review-model-contracts.mjs` | catalog invariants and OpenCode 2.x alias selection against archived source |
 | `scripts/review-model-cache-contract.mjs` | Node localhost Run capture across equal-timestamp cache generations and recovery after corrupt metadata |
 | `scripts/review-retention-contracts.mjs` | expiry, quarantine recovery, provenance, writer temps and inherited test settings against archived source |
 | `scripts/review-supervisor-contracts.mjs` | idle wait cleanup, record finalization and payload shutdown after supervisor or group-leader death on Linux |
-| `scripts/review-compaction-contracts.mjs` | summarize wire shape, history cap, persistence and host hook registration |
-| `scripts/review-compaction-retry.mjs` | history-import replay, shared retry budget, native Stop during backoff, usage settlement, and checkpoint preservation, in Node against the archived build |
+| `scripts/review-compaction-contracts.mjs` | summarize wire shape, history cap, persistence, host hook registration, and Cursor's edit rows in another model's request |
+| `scripts/review-compaction-retry.mjs` | history-import replay, shared retry budget, native Stop during backoff, usage settlement, checkpoint preservation, and model switches in repeated words or after a summary, in Node against the archived build |
+| `scripts/review-plan-contracts.mjs` | a later CreatePlan write keeps its own failure after a parallel refusal, and a remote close during receipt cleanup still settles the queued terminal frames |
+| `scripts/review-mcp-name-contracts.mjs` | advertised MCP identities, combined names, hyphenated servers, dash collisions, display versus exec reconstruction, and web-alias suffix matches against archived source |
+| `scripts/review-helper-isolation-contracts.mjs` | helper retries, reduced catalogs, lookup races, late helper results, retry budgets and summary seeds against the archived build |
 | `scripts/complete-resolutions.py` | finish approved thread resolves after a confirmed review |
 | `scripts/cloud-agent-install.sh` | Cloud Agent bootstrap |
 | `eval/review/` | offline detection fixtures and scorer |
@@ -66,8 +78,9 @@ Cursor. Passing tests do **not** mean the review skill finds real defects.
 |-------|------|-------|
 | Publication | `test/review-publish.test.ts` | App/PAT auth, preview approval, native inline re-review anchors and recovery, privacy refusals, artifact retention, thread resolve, evidence/ledger gate |
 | Isolation / live scripts | `test/review-scripts.test.ts` | Cloud install string, isolated-check targets, sandbox PATH/secrets, live-test skip/deadline/cleanup, pid-targeted cancel |
-| Subject contracts | `test/review-model-contracts.test.ts`, `test/review-model-cache-contract.test.ts`, `test/review-retention-contracts.test.ts`, `test/review-supervisor-contracts.test.ts`, `test/review-compaction-contracts.test.ts` | catalog and cache behavior, persistence, shell process ownership, compaction retry, independent phase results and broken controls |
+| Subject contracts | `test/review-model-contracts.test.ts`, `test/review-model-cache-contract.test.ts`, `test/review-retention-contracts.test.ts`, `test/review-supervisor-contracts.test.ts`, `test/review-compaction-contracts.test.ts`, `test/review-plan-contracts.test.ts`, `test/review-mcp-name-contracts.test.ts`, `test/review-helper-isolation-contracts.test.ts` | catalog and cache behavior, persistence, shell process ownership, compaction retry, later CreatePlan outcomes, MCP name routing, helper isolation, independent phase results and broken controls |
 | Eval fixtures / scorer | `test/review-eval.test.ts` | Case orchestration fixtures, mount excludes answer keys, ledger compare, score detection vs false positives |
+| Documentation links | `test/doc-links.test.ts` | Every in-repository Markdown link opens an existing file and GitHub heading anchor; whether the section supports the link is the review's documentation check |
 
 The test preload clears inherited `CURSOR_PROVIDER_CACHE_TTL_MS` so expiry
 fixtures use the default policy. A test may set its own override and pass it
@@ -76,7 +89,8 @@ fails that test and is cleared before the next one. Subprocess regressions in
 `test/test-isolation.test.ts` exercise inherited settings and that recovery.
 
 After build and typecheck, isolated PR checks run the harness's catalog,
-model-cache, retention, supervisor, compaction, and compaction-retry probes and the subject unit suite independently. A contract failure
+model-cache, retention, supervisor, compaction, compaction-retry, CreatePlan,
+MCP-name and helper-isolation probes and the subject unit suite independently. A contract failure
 stays visible while the other checks run; an unavailable boundary stops them.
 Each contract also runs on the merge base. A failure with the same scenario
 and diagnostic on a completed base run is reported as pre-existing and leaves
@@ -107,7 +121,8 @@ a finding; an unknown cause keeps the review incomplete. See
 verify the gate, not whether an agent's assessment is correct. Maintainers
 still test reviewer behavior before accepting an instruction change.
 
-Re-review keeps one summary post and publishes current-diff findings as native
+Re-review keeps one summary post, updated in place on the same head and on a
+new head, and publishes current-diff findings as native
 code threads. Existing inline findings bind their comment snapshots so their
 bodies can be updated without duplication. A summary receipt alone does not
 complete publication: every approved inline anchor needs readback, and partial
@@ -135,6 +150,15 @@ must reply exactly `pong`.
   `CURSOR_REVIEW_PLUGIN_INIT count=1 path=<path>` once. A missing, wrong, or
   duplicate plugin fails that major. Default model is `cursor/default`
   (`OPENCODE_LIVE_MODEL` overrides it).
+- `LIVE_FRAMES major=<n> unknown=<layouts>` lists unknown frame layouts by
+  field number and wire type, even on an interrupted Run. A skipped decode
+  or unreadable layout appears as `?`. With no unknowns, a terminal pump
+  gives `none` and missing completion evidence gives `unrecorded`. Investigate
+  drift against the base. The report alone does not fail the run.
+- `LIVE_TEXT_DELTA` reports whether accepted text deltas carried field #3
+  (`present`, `absent`, or both). `unrecorded` means there was no such trace.
+  A successful reply without that field leaves its live coverage unverified.
+  Neither report prints the id or message contents.
 - Needs a deadline command: GNU `timeout` / `gtimeout`, or `LIVE_TEST_TIMEOUT`
   naming an executable that accepts `SECONDS COMMAND...`.
 
@@ -164,6 +188,37 @@ under the boundary temp). Passing unit tests never sets the trust variables. A
 failed check never receives the key. The PR's own `scripts/live-test.sh` is not
 executed.
 
+#### Which run proves the plugin
+
+For a review, the required proof is the `--live` run of `isolated-check.sh`. It
+loads the archived copy of the trusted commit, `/src/dist/plugin.js` on OpenCode
+1.x and `/src/dist/plugin-opencode2.js` on 2.x (on macOS the same files under
+the private directory that stands in for `/src`), and every live script must log
+that path once with its version and init count 1, per major. The key reaches
+that run only, after the trust decision for that exact commit.
+
+A live script run from a linked worktree is optional and proves only that
+worktree's `dist/`. It passes the key to that tree's code without the boundary,
+so run it only on code you trust as your own. `configure-opencode.sh` alone
+proves nothing: a config that no OpenCode process loaded is not evidence, and a
+`PLUGIN_LOADED` line has to come from the run it is recorded for.
+
+#### Where a review checkout goes
+
+`isolated-check.sh` needs no worktree. It archives the commit into a new
+directory under `TMPDIR` (else `/tmp`) and removes it on exit. For a checkout to
+read or build, use a new directory in the same place, not a fixed path such as
+one under `/agent`, which can belong to root on a cloud agent:
+
+```bash
+review_tree="$(mktemp -d "${TMPDIR:-/tmp}/pr-review.XXXXXX")/tree"
+git fetch origin pull/<n>/head
+git worktree add --detach "$review_tree" FETCH_HEAD
+# when the review ends, also after a failure:
+git worktree remove --force "$review_tree" && rmdir "$(dirname "$review_tree")"
+git worktree list   # the review tree must be gone
+```
+
 For narration changes, add `--live-narration` with the same trust variables.
 On a trusted local build, run
 `OPENCODE_LIVE_MODEL=cursor/default bash scripts/live-test.sh --narration`.
@@ -179,8 +234,8 @@ printing the note or answer.
 | `marked` | A thinking block with a positive marker became the visible note. |
 | `fallback` | An unmarked thinking block became the visible note. |
 | `text-control` | Cursor sent ordinary text. The display worked but promotion was untested. |
-| `inconclusive` | The host output matched but the source was missing or ambiguous. |
-| `failed` | Check model compliance, read status, event order and wire evidence before attributing a defect. |
+| `inconclusive` | The host output matched but the source was missing or ambiguous. The live run continues, and promotion stays unverified. |
+| `failed` | Check model compliance, read status, event order and wire evidence before attributing a defect. The live run fails. |
 
 Use the independent bytes in `test/narration.test.ts` to challenge the negative
 and missing flags even when a live model produces only text controls.
@@ -222,7 +277,8 @@ Set `OPENCODE_LIVE_MODEL` (with `OPENCODE_LIVE_VARIANT`, if needed),
 new or empty directory that keeps each run's transcript, wire record and
 edited file, failed runs included. The isolated check does not keep them.
 Each run prints `NARRATION_QUESTION_RUN` with its result and the host and
-wire order, and each major prints a count per result.
+wire order, and each major prints a count per result. The eval ends with
+[`MODEL_STATS`](#model-usage) lines for both majors, failed runs included.
 
 | Result | Evidence |
 |---|---|
@@ -232,10 +288,14 @@ wire order, and each major prints a count per result.
 | `inconclusive` | The visible text matched no single wire block, or the wire record was unreadable. |
 | `failed` | The reason says what failed. `hidden-marked` means a marked block was kept as reasoning. `no-explanation` can also be the model asking without explaining, and `question-failed` the host rejecting its question call. |
 
-Use `--live-compaction` with the same trust variables to exercise changes to
-compaction. The harness checks the PR diff before forwarding the key. The
+A trusted diff that touches `CHECK_COMPACTION_PATHS` runs the live compaction
+check with the same trust variables, with or without `--live-compaction`; the
+flag never runs it for a diff that does not. The harness checks the PR diff
+before forwarding the key. The
 boundary mounts this checkout's `src` and `node_modules` beside `scripts`
-so the context helper loads this checkout's catalog. On macOS, the harness
+so the context helper loads this checkout's catalog. Run
+`bun install --frozen-lockfile` in the harness checkout first: without its
+`node_modules` the run is skipped, gets no key, and is named in `live_needed`. On macOS, the harness
 stages these three directories under a private parent so Bun can resolve
 dependencies without access to the rest of the checkout. The
 local equivalent, `scripts/live-compaction.sh`, plants facts, forces two
@@ -288,13 +348,257 @@ Without them, the check says that the revision needs the scenario and withholds
 the key. Pass `--live-shell` to run it for a diff that touches none of those
 files. A diff that cannot be read fails the check.
 
-The run ends with `MODEL_STATS` lines, one record for each model call in the
-session transcripts plus subtotals, also after a failed scenario. A call
-without token data in the transcript is `missing`.
+The run ends with [`MODEL_STATS`](#model-usage) lines, one record for each model
+call in the session transcripts plus subtotals, also after a failed scenario.
+A failed scenario prints the compaction error, probe state, summarize trace,
+redacted transcript, server log tail and process tree before the session
+directory is removed.
 
 Record the `LIVE_SHELL` results separately from the reply smoke test and
 supervisor contract probes. These checks use the native APIs that back job
 controls. Interactive rendering in a client needs separate evidence.
+
+#### Model switch scenarios
+
+Use these when a diff changes what a model receives after another one answered
+or compacted: edit rows, the identity of the latest answer, summaries, or the
+host's history rewrites.
+
+| Scenario | Evidence |
+|---|---|
+| `rows` | Cursor fails one edit and creates files in parallel. A Chat and a Responses model then accept the history and receive each stored edit row once. Back on Cursor, the conversation is rebuilt once, knows the failed edit, and stays warm. |
+| `same-words`, `same-words-restart` | The other model answers in Cursor's exact words: after an edit, after a new fact, and after the same request. Cursor rebuilds each time and knows what happened. The second name also restarts OpenCode before returning. |
+| `other-compactor` | The other model writes the summary and OpenCode stops at once. After the restart Cursor rebuilds from the host's history. |
+| `cursor-compactor` | Cursor summarizes in place. Its conversation stays warm through the tail OpenCode 1.x replays, the 2.x summary message and a restart. Another model's later turn is still noticed. |
+| `same-request-after-summary` | Cursor summarizes in place. The other model then gives a new fact and repeats the request and words of Cursor's last turn. Cursor rebuilds and knows the fact. |
+| `imported-history` | Cursor compacts a history the other model wrote, and the next turns continue from that import. |
+| `automatic`, `automatic-other` | A low context limit makes OpenCode compact by itself, once. Cursor's own summary keeps the conversation; the other model's replaces it. Cursor then knows the first fact and stays warm. OpenCode 2.x compacts before it sends the question, so after its own summary Cursor has to answer it at once. |
+| `automatic-long-request` | The same with a question too long for the recent turns OpenCode 1.x keeps. There the question goes to a Cursor model with a lower limit, which makes 1.x compact before sending it too. |
+| `overflow`, `overflow-other` | The other model's history is over the measured limit of `cursor/gpt-5.4-mini`, so the provider refuses it and OpenCode compacts inside the turn. The turn is answered with the newest fact, and the next one stays warm. |
+
+Cursor is live. The other model is a server inside the script with an OpenAI
+Chat and a Responses endpoint. It refuses a request whose tool calls and outputs
+do not pair up, as strict backends do, and repeats the words it is told to. It
+needs no account, quota or network, so a failure is not another provider's.
+
+```bash
+bun run build
+python3 -B scripts/live-switch.py
+```
+
+`LIVE_SWITCH_SCENARIOS="rows same-words"` selects scenarios,
+`OPENCODE_LIVE_MODEL` another Cursor model, and `OPENCODE_CONFIG_ROOT` another
+built tree, such as the merge base. A failed scenario does not stop the others.
+All scenarios take about 11 minutes. The overflow ones always use
+`cursor/gpt-5.4-mini`.
+
+`OPENCODE_LIVE_FREE_MODELS="<model> …"` also sends the `rows` history to real
+models of the `opencode` provider. Each prints a `FREE` line. A spent quota or no
+answer is `inconclusive` and does not fail the run; a refused history or a lost
+edit does.
+
+`scripts/isolated-check.sh` prints `LIVE_SWITCH_DIFF` for each changed file in
+`CHECK_SWITCH_PATHS` and runs the scenarios under the same rules as the shell
+one. `--live-switch` runs them for any other diff. Every review also runs the
+offline versions, which need no key: the `switch-*` conditions of
+`COMPACTION_RETRY_CONTRACTS` and the edit row checks of `COMPACTION_CONTRACTS`.
+The same Node probe checks what the first Run after compaction receives.
+`pending-modern` and `pending-classic` require one copy of a request compacted
+before delivery. `stopped-modern` and `stopped-classic` require zero copies of
+a checkpointed request after Stop, even when it quotes an opening tag and
+the host drops the following reminder part. `pending-quoted-classic` keeps a
+different attempted request whose quoted reminder is the only change.
+
+#### Generated image scenario
+
+`scripts/live-image.py` asks Cursor, in one session per major, for a red circle
+and then a blue square, both under one file name. The first save must keep that
+name. The second must land in the same folder as `<name>-<hash12>[-<n>]<ext>`
+with other bytes, leave the first file unchanged, and reach Cursor: the answer
+names the second file. The host caches, where the images land, are reached
+through a symlink and the workspace is not. Each path the provider reports to
+Cursor must name the saved file in that linked form, not its realpath, and the
+save tool's title must name the same path, absolute or relative to the
+workspace as the host names it. Each save asks for the project assets folder outside the
+workspace and for the edit, so the scenario allows only those.
+
+```bash
+bun run build
+python3 -B scripts/live-image.py
+```
+
+`OPENCODE_LIVE_IMAGE_MODEL`, else `OPENCODE_LIVE_MODEL`, picks another Cursor
+model; the default is `cursor/composer-2.5`. It prints
+`LIVE_IMAGE_<major>_FIRST`, `LIVE_IMAGE_<major>_SAME_NAME`, `MODEL_STATS`, and
+`LIVE_IMAGE`. Four image generations take a few minutes.
+`scripts/isolated-check.sh` prints `LIVE_IMAGE_DIFF` for each changed file in
+`CHECK_IMAGE_PATHS` and runs it under the same rules as the shell scenario;
+`--live-image` runs it for any other diff.
+
+#### Host media read scenario
+
+`scripts/live-read.py` starts `scripts/cursor-standin.mjs`, a stand-in for
+Cursor's API and agent host on loopback, and points each major at it. The
+stand-in asks for a PNG and a PDF read in one step, and on OpenCode 2.x also a
+WAV, and records each `read_result` it receives. The PNG's must carry the
+file's bytes. The others must carry their text and no data: OpenCode 2.x
+detaches only media the model takes and adds an error to the text of any other
+read. The stand-in signs its agent host with its own CA, reaches the provider
+through `HTTPS_PROXY`, and refuses to tunnel any other host, so no request
+leaves the machine and no Cursor account or model is used. It needs `openssl`.
+
+```bash
+bun run build
+python3 -B scripts/live-read.py
+```
+
+It prints `LIVE_READ_<major>_<EXT>` for each file and `LIVE_READ`.
+`scripts/isolated-check.sh` prints `LIVE_READ_DIFF` for each changed file in
+`CHECK_READ_PATHS` and runs it under the same trust gate as the other
+scenarios, without `CURSOR_API_KEY`; `--live-read` runs it for any other diff.
+
+#### Cursor error scenario
+
+`scripts/live-error.py` uses the same stand-in to fail turns, and checks what
+each host shows and how many Runs Cursor receives. A provider error reaches a
+host by more than one path, and a host can read it on one and lose it on
+another, so the cases cover both sides of the stream's opening:
+
+| Case | Failure or control | The host must |
+| --- | --- | --- |
+| `SETUP` | HTTP 401 on `GetServerConfig`, before any Run | show the sign-in message, with no Run |
+| `LIMIT` | a usage limit as the Run's only answer | show it after one Run |
+| `POLICY` | a policy block as the Run's only answer | show it after one Run |
+| `ESCAPED_STATUS`, `ESCAPED_NETWORK`, `ESCAPED_RATE`, `ESCAPED_REQUESTS` | policy text whose JSON escapes create a retry or rate-limit match | preserve the decoded detail and policy classification after one Run |
+| `REFUSAL` | a content refusal sent as `unauthenticated` | show it after one Run |
+| `LIMIT_AFTER_TEXT` | a usage limit after some text | keep the text and show it after one Run |
+| `REPEATED_ID` | the second text delta has two copies of field #3, then `unavailable` | keep the text and stop after one Run with an unsafe retry error |
+| `REPLY_WRITE`, `REPLY_DRAIN` | a missing-file reply throws or fails to drain after some text | keep the text and report the specific failure after one Run |
+| `TRANSIENT` | `unavailable` after some text, once | send the turn again and finish it |
+| `CUT_AFTER_READ` | the Run closes without a checkpoint after some text, one read and its delivered result | keep the text and finish the turn: the provider rebuilds the Run once from host history, with the read's result |
+| `CUT_AFTER_SPILL` | the same, but Cursor first stores the read's output in its own `agent-tools/` file | the same: that write needs no host result |
+| `LOST_RUN` | the Run is reset while the host runs a command, and the user writes again before it ends | give the next Run the command's result from host history and the new message; the turn after that resumes its checkpoint |
+
+OpenCode 1.x must record `APIError`. OpenCode 2.x must preserve the specific
+class, such as `provider.quota`. For the two reply cases, the temporary
+plugin wrapper loads `scripts/live-error-reply.mjs` to fail just the matching
+session's missing-file reply. The subject's build stays unchanged.
+
+For `TRANSIENT`, the provider trace must show an output-only interruption
+and a fresh host call for that session. An internal reopen alone also sends
+two Runs, so counting them cannot establish a host retry. For
+`CUT_AFTER_READ` the provider must check the original Run's completed read
+before reopening it once. The stand-in verifies the result delivered to the
+first Run and checks the next Run's prepended history for the request,
+partial answer and result, each once and in order. `CUT_AFTER_SPILL` also
+requires the trace to count that one spill write.
+
+`LOST_RUN` sends its second message only once the provider trace shows the Run
+closed with one call pending, and releases the command after that. A provider
+that resumes the old checkpoint fails it: the next Run then has no history
+with the command's result
+([#337](https://github.com/oakimov/cursor-opencode-provider/issues/337)).
+
+The stand-in splits a text block across raw deltas with the same id and
+includes timing metrics only on the first output
+(`scripts/lib/cursor-frames.mjs`). The subject's encoder drops fields its schema
+does not name, so it cannot stand in for Cursor here: a provider that takes such
+a delta for an unknown frame fails the cases with text before the cut
+([#330](https://github.com/oakimov/cursor-opencode-provider/issues/330)). When
+`LIVE_FRAMES` reports a new layout, change that file with the provider.
+
+```bash
+bun run build
+python3 -B scripts/live-error.py
+```
+
+It prints `LIVE_ERROR_<major>_<CASE>` for each case and `LIVE_ERROR`.
+`scripts/isolated-check.sh` prints `LIVE_ERROR_DIFF` for each changed file in
+`CHECK_ERROR_PATHS`, including framing, protobuf decoding, replay checks and
+the records a history rebuild relies on,
+and runs it like the media read scenario, without
+`CURSOR_API_KEY`; `--live-error` runs it for any other diff.
+
+#### MCP placement scenario
+
+`scripts/live-mcp.py` starts four local MCP servers (`scripts/mcp-standin.mjs`)
+on each host and runs one turn with Cursor, played by the same stand-in, and
+one with a scripted model of another provider in the same location. Both must
+get the MCP tools the host's own rules give them; a plugin that edits the
+host's shared tool list changes the other provider's too
+([#284](https://github.com/oakimov/cursor-opencode-provider/issues/284)).
+
+| Case | Servers | Expected placement |
+| --- | --- | --- |
+| 1.x `DIRECT` | all, in the 1.x config form | every tool listed directly |
+| 2.x `CODE_MODE` | `codemode` unset, `true` and `false`, under `mcp.servers` | only the `false` server listed directly; the others found by `search` and called inside `execute` |
+| 2.x `NO_EXECUTE` | the same, with an agent that may not use `execute` | every tool listed directly |
+
+A direct tool must be in its server's namespace, in the request and in the
+catalog Cursor asks for. The rules sent to Cursor must name the servers with
+direct tools, and explain `execute` only where it is offered. Every call must
+return its own server's answer. One direct server also lists a tool whose own
+name repeats that server's id. Cursor calls that tool by the advertised
+identity and again with only the combined name. Ordinary `echo` tools, or a
+call that always sends `provider_identifier` and `tool_name`, do not cover
+those names. The fourth server's tool is denied and must
+not be listed or found. The servers are configured in `OPENCODE_CONFIG_DIR`,
+and two names contain a dot, so the provider can only place their tools by
+reading that config.
+
+```bash
+bun run build
+python3 -B scripts/live-mcp.py
+```
+
+It prints `LIVE_MCP_<major>_<CASE>` for each case and `LIVE_MCP`.
+`scripts/isolated-check.sh` prints `LIVE_MCP_DIFF` for each changed file in
+`CHECK_MCP_PATHS` and runs it like the media read scenario, without
+`CURSOR_API_KEY`; `--live-mcp` runs it for any other diff. It does not show
+whether a live Cursor model picks the right route.
+
+#### Model usage
+
+Every live script that calls Cursor ends with `MODEL_STATS` lines from
+`scripts/lib/model-stats.py`: one record per call, then subtotals and a total by
+category. Read the counts even when the script exits 0.
+
+| `usage` | Meaning | Counted in |
+|---|---|---|
+| `present` | The host reported every step's tokens. A reported zero stays zero. | the sums |
+| `partial` | Some of the call's usage is missing. | the sums and `partial_calls` |
+| `unreported` | OpenCode 2.x completed the compaction and stored no token object. | `unreported_calls` |
+| `missing` | Usage was expected and is not there, or the call did not finish. | `missing_calls` |
+
+Cursor sends no token counters for its own summaries. OpenCode 2.x then stores a
+completed summary without tokens, and OpenCode 1.x stores zeros, so the same
+compaction is `unreported` on 2.x and `present` with a zero total on 1.x. Neither
+says that the summary was free.
+
+#### Host releases
+
+`scripts/live-host-versions.txt` records the OpenCode releases every live run
+last passed on, one `<binary> <version>` line per major, the version being the
+last word of the first line `--version` prints. Each check prints a
+`LIVE_HOSTS` line per binary. When an installed release differs from the
+record, every live run is needed, whatever the diff touches. Once they pass on
+that release, update its line in the same change. A missing record or a host
+that does not answer leaves the diff to decide.
+
+A live run the diff or a flag asked for that did not run (no trust, no
+`CURSOR_API_KEY`, failed checks, or a diff that could not be read) is named in
+`CHECK_SUMMARY`'s `live_needed`; the diff is read even when checks fail. With
+passing checks and nothing failed, a nonempty `live_needed` exits 3, not 0.
+Until each one passes, the review is incomplete. The same goes for a GitHub job
+that ended `cancelled`: it did not pass. One that never got a runner has no log,
+so read its annotations (`gh api repos/<owner>/<repo>/check-runs/<job id>/annotations`)
+and rerun it. For the private log, each
+live run names the host version and the proven plugin per major:
+`live-test.sh` prints `OPENCODE_MAJOR=`, `OPENCODE_VERSION=` and
+`PLUGIN_LOADED=<marker>`; `live-compaction.sh` prints
+`LIVE_COMPACTION major=<n> version=` and `PLUGIN_LOADED major=<n>`; the shell,
+switch, image and question scripts print `OPENCODE_VERSION major=<n>` and
+`PLUGIN_LOADED major=<n>`.
 
 #### Incorporating a live test into a review
 
@@ -524,14 +828,14 @@ backend. Details of that runner stay in [pr-review.md](pr-review.md#local-checks
 ## What gets posted
 
 Only after `approve` of the exact preview digest does `post` call GitHub. It
-creates an initial **pull-request review**, or updates that review's summary
-on re-review:
+creates a **pull-request review**, or updates that review's summary on every
+re-review, including a new head:
 
 | Piece | Content |
 |-------|---------|
 | Author | App bot (default), or the user account for a `--token-env` PAT |
 | Event | `COMMENT` only — never Approve or Request changes |
-| Commit | initial review: the approved `head` SHA; updates keep the original metadata and name the new head in the summary |
+| Commit | a new review: the approved `head` SHA; an update keeps the review's original commit, and the summary names the head that was reviewed |
 | Summary body | review summary text, plus a stamp `<!-- cursor-review:<digest> -->` used to find the same review on retry |
 | Inline comments | optional; each has repository-relative `path`, diff `line`, `side` (`LEFT`/`RIGHT`), and `body` |
 
@@ -545,11 +849,9 @@ chat reply. Those are not a submitted review receipt.
 On a re-review, the approved payload may list `resolve` actions for earlier
 threads. First use `review-publish.py reviews` to inventory this reviewer's
 existing post and set the result's `update` target as described in
-[re-reviewing](pr-review.md#re-review-and-thread-resolution). Replace its
-summary in place; do not post another top-level review. Updates require a new
-approved preview and put new findings in the summary, preserving old inline
-anchors. Failure to update must not create a replacement post.
-Thread actions run only after the initial review or summary update is confirmed and the thread
+[re-reviewing](pr-review.md#re-review-and-thread-resolution). That requires a
+new approved preview. A failed update must not create a replacement post.
+Thread actions run only after the review or summary update is confirmed and the thread
 still matches the inventoried snapshot. Reply proposals in the payload are not
 sent. Publication never merges the pull request.
 

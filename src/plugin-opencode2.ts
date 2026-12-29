@@ -1,10 +1,16 @@
+import { attachmentLimits } from "./attachment-limits.js"
+import { nativeAccess, parseNativeMedia } from "./native-media.js"
+import { admitAttachments, includeAttachments } from "./opencode2/attachment-input.js"
+import { selectTurnVideos } from "./opencode2/native-video.js"
 import {
   CURSOR_PROVIDER_ID,
+  CURSOR_COMPACTION_CODE_OPTION,
   CURSOR_COMPACTION_FAILURE_OPTION,
   CURSOR_COMPACTION_HOOK_OPTION,
   CURSOR_COMPACTION_OPTION,
   CURSOR_HOST_AGENT_OPTION,
   CURSOR_SESSION_EDITS_DENIED_OPTION,
+  CURSOR_SESSION_GENERATE_OPTION,
   CURSOR_SESSION_PERMISSIONS_UNAVAILABLE_OPTION,
 } from "./shared.js"
 import { createSdk, cursorApiBaseURL, cursorGetServerConfigTelemetryEnabled, isCursorPackage } from "./plugin-core.js"
@@ -13,6 +19,7 @@ import {
   discoverModelCache,
   isCacheFresh,
   readCache,
+  revalidateModelCache,
   type ModelCache,
   type ModelInfo,
 } from "./models.js"
@@ -46,16 +53,15 @@ import {
   applyCursorIntegration,
   requireCursorAccessToken,
 } from "./opencode2/integration.js"
-import { exposeDirectMcpTools, rememberDirectMcpNamespaces } from "./opencode2/mcp-direct.js"
 import { registerTodoTools } from "./opencode2/todo-tools.js"
 import { registerCursorImageSaveTool } from "./opencode2/image-save-tool.js"
 import { registerCursorUsage } from "./opencode2/usage.js"
 import { OPENCODE_2_TOOL_DIALECT } from "./protocol/tools.js"
 import { clearSessionTodos } from "./todo-store.js"
 import { markCompactionSession } from "./compaction-marker.js"
-import { compactionFailure, type CompactionFailure } from "./compaction-run.js"
+import { compactionCode, compactionFailure, type CompactionFailure } from "./compaction-run.js"
 import { compactionModelSettings, hookPrompt, isBackgroundCompaction, modelRequestSettings, summarizeThroughModel } from "./opencode2/compaction-hook.js"
-import { awaitHostHistoryRewrite, noteHostHistoryRewrite } from "./host-history-rewrite.js"
+import { awaitHostHistoryRewrite, noteHostHistoryRewrite, settleHostHistoryRewrites } from "./host-history-rewrite.js"
 import { rememberCompactionAnswer, runningCompactionID, settleCompactionAnswer, suppliedSummaries } from "./opencode2/supplied-summary.js"
 import { getSessionDirectory, markSessionDirectory } from "./session-directory.js"
 import { rememberHostSkillFiles } from "./context/skills.js"
@@ -86,6 +92,7 @@ import type {
   Plugin2,
   SessionCompaction,
   SessionContext,
+  SessionModelResolve,
 } from "./opencode2/types.js"
 
 /**
@@ -114,14 +121,14 @@ async function loadModels(
   accessToken: string,
   forceRefresh = false,
 ): Promise<ModelCache> {
-  const cached = forceRefresh ? null : await readCache(cacheDir)
-  if (cached?.models.length && isCacheFresh(cached)) return cached
-
-  return discoverModelCache(accessToken, cacheDir, {
-    baseURL: cursorApiBaseURL(),
-    // An empty response can be cached; it must not pin later retries to [].
-    forceRefresh: forceRefresh || cached?.models.length === 0,
-  })
+  const options = { baseURL: cursorApiBaseURL() }
+  // A credential switch or an expired published catalog must not fall back to
+  // the shared cache: another account may have written it.
+  if (forceRefresh) return discoverModelCache(accessToken, cacheDir, { ...options, forceRefresh: true })
+  // The disk snapshot is only a seed. Activation rechecks AvailableModels even
+  // when that snapshot is still inside its TTL, and throws so a failed check
+  // does not mark the seed as the loaded catalog.
+  return revalidateModelCache(accessToken, cacheDir, options)
 }
 
 function toolExecutionID(event: { readonly id?: string; readonly callID?: string }): string {
@@ -141,18 +148,15 @@ function eventPayload(event: any): any {
 }
 
 function markCompactionAndOptions(
-  event: Pick<SessionContext, "sessionID" | "model" | "options">,
+  event: Pick<SessionContext, "sessionID" | "options">,
   isCompaction: boolean,
-): SessionContext["options"] {
+): void {
   markCompactionSession(event.sessionID, isCompaction)
-  // The session marker is shared, but each provider validates its own request options.
-  if (event.model?.providerID !== CURSOR_PROVIDER_ID) return
   // Keep the request-local flag authoritative. Explicit false prevents a
   // concurrent title/generate/primary request for the same session from
   // inheriting the process-wide fallback marker.
   event.options ??= {}
   event.options[CURSOR_COMPACTION_OPTION] = isCompaction
-  return event.options
 }
 
 type PendingPermissionCall = { sessionID: string; callID: string }
@@ -296,21 +300,55 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
     }
 
     let models: ModelInfo[] = []
+    const nativeMedia = parseNativeMedia(ctx.options?.nativeMedia)
+    let wireModels: ReadonlyMap<string, string> = new Map()
+    const attachmentTarget = (id: string) => {
+      const wire = wireModels.get(id)
+      if (wire) return { wire, limits: attachmentLimits() }
+    }
     let sourceConnection: ConnectionInfo | undefined
     let disposed = false
     let inventoryPublished = false
-    let candidateInventory: { models: ModelInfo[]; connection?: ConnectionInfo; current: () => boolean } | undefined
+    type Inventory = {
+      models: ModelInfo[]
+      connection?: ConnectionInfo
+      current: () => boolean
+      wires?: ReadonlyMap<string, string>
+    }
+    let candidateInventory: Inventory | undefined
 
     // ── Credentials ─────────────────────────────────────────
     await track(ctx.integration.transform(applyCursorIntegration))
 
-    // Keep the picker and saved labels unchanged. Resolve aliases against the
-    // host's effective catalog so an explicit variant in config takes priority.
+    // OpenCode 2.x session/runner/llm.ts resolves the session model first:
+    // primary for automatic, overflow and precompute, compaction with the
+    // selected agent for /compact. Only then can selectModel resolve the
+    // global compaction agent. Track the active resolution per Location and
+    // session, so agent defaults, switches and aliases need no history guess.
+    // That resolution always precedes the summary's. An execution's end event
+    // can arrive after the next turn has resolved, so it must not clear this.
+    const nativeCompaction = /^(1|true)$/i.test(process.env.CURSOR_OPENCODE2_NATIVE_COMPACTION ?? "")
+    const cursorPrimaries = new Map<string, SessionModelResolve>()
     const hostModels = ctx.model
     if (hostModels) {
       try {
         await track(ctx.session.hook("experimental.model.resolve", async (event) => {
           const ref = event.model
+          if (nativeCompaction) {
+            const summary = event.kind === "compaction" && event.agent === "compaction"
+            if (event.kind === "primary" || (event.kind === "compaction" && !summary)) {
+              if (ref.providerID === CURSOR_PROVIDER_ID) cursorPrimaries.set(event.sessionID, event)
+              else cursorPrimaries.delete(event.sessionID)
+            } else if (summary && ref.providerID !== CURSOR_PROVIDER_ID) {
+              // Request the complete session selection. The host resolves
+              // only same-provider overrides, so selectModel uses the
+              // original context model with its own credentials and hooks.
+              const primary = cursorPrimaries.get(event.sessionID)
+              if (primary) event.model = { ...primary.model }
+            }
+          }
+          // Keep the picker and saved labels unchanged. An explicit variant
+          // in the host's effective catalog takes priority over an alias.
           if (ref.providerID !== CURSOR_PROVIDER_ID || !ref.variant || !/^[a-z][a-z0-9.-]*$/.test(ref.variant)) return
           const listed = await hostModels.list().catch((error: unknown) => {
             trace(`opencode2 variants: model lookup failed: ${String(error)}`)
@@ -320,7 +358,7 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
           if (!model) return
           const variant = shortVariantAliases(model.variants, model.limit.context).get(ref.variant)
           if (variant) event.model = { ...ref, variant }
-        }, { providerID: CURSOR_PROVIDER_ID }))
+        }, nativeCompaction ? undefined : { providerID: CURSOR_PROVIDER_ID }))
       } catch (error) {
         // Earlier hosts can still select the display IDs.
         trace(`opencode2 variants: model resolve hook unavailable: ${String(error)}`)
@@ -334,7 +372,12 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
       ctx.provider.transform((editor) => {
         if (disposed) return
         const candidate = candidateInventory?.current() ? candidateInventory : undefined
-        applyCursorProviderInventory(editor, candidate?.models ?? models, candidate ? candidate.connection : sourceConnection)
+        const wires = applyCursorProviderInventory(editor, candidate?.models ?? models,
+          candidate ? candidate.connection : sourceConnection, nativeMedia)
+        // The host can discard a transform after editor.add. Only published
+        // inventories may take ownership of an attachment from the host.
+        if (candidate) candidate.wires = wires
+        else wireModels = wires
       }),
     )
 
@@ -346,12 +389,13 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
         return undefined
       })
       if (!current()) return false
-      const candidate = { models: next, connection, current }
+      const candidate: Inventory = { models: next, connection, current }
       candidateInventory = candidate
       try {
         await ctx.provider.reload()
         if (!current()) return false
         models = next
+        wireModels = candidate.wires ?? new Map()
         sourceConnection = connection
         inventoryPublished = true
         return true
@@ -381,6 +425,7 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
       workspaceRoot,
       cacheDir,
       ...hostOptions,
+      nativeMedia: providerID === CURSOR_PROVIDER_ID ? nativeMedia : undefined,
       // Resolve the current login for every Run, including during compaction.
       getAccessToken: (request) => requireCursorAccessToken(ctx.integration, request),
       defaultDialect: OPENCODE_2_TOOL_DIALECT,
@@ -426,18 +471,8 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
       )
     }
 
-    // Namespaces whose tools belong on the direct catalog. Filled by the MCP
-    // transform (config is not written) and read when tool transforms replay,
-    // including after a later MCP discovery reload.
-    const directMcpNamespaces = new Set<string>()
-    if (ctx.mcp) {
-      await track(
-        ctx.mcp.transform((editor) => {
-          rememberDirectMcpNamespaces(directMcpNamespaces, editor.list())
-        }),
-      )
-    }
-
+    // This editor is shared by every provider at the location. Only register
+    // our own tools here; OpenCode places MCP tools when it snapshots a request.
     await track(
       ctx.tool.transform((draft) => {
         // OpenCode 2 dropped host todowrite/todoread. Off by default
@@ -446,11 +481,6 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
         // the host does not already own those names. When off, register none.
         registerTodoTools(draft, ctx)
         registerCursorImageSaveTool(draft, ctx)
-        // MCP tools default into Code Mode. Move every server that did not
-        // explicitly opt in onto the direct catalog so this provider can
-        // advertise them to Cursor (issue #29 still routes via CallDynamicTool).
-        // See `opencode2/mcp-direct.ts`.
-        exposeDirectMcpTools(draft, directMcpNamespaces)
       }),
     )
 
@@ -559,6 +589,7 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
       const providerOptions = { ...event.options }
       delete providerOptions[CURSOR_COMPACTION_HOOK_OPTION]
       delete providerOptions[CURSOR_COMPACTION_FAILURE_OPTION]
+      delete providerOptions[CURSOR_COMPACTION_CODE_OPTION]
       event.options = { ...providerOptions }
       let phase: CompactionFailure = "model-resolution"
       try {
@@ -632,24 +663,37 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
         const failure = compactionFailure(error, phase)
         event.options[CURSOR_COMPACTION_HOOK_OPTION] = "failed"
         event.options[CURSOR_COMPACTION_FAILURE_OPTION] = failure
+        const code = compactionCode(error)
+        if (code) event.options[CURSOR_COMPACTION_CODE_OPTION] = code
         trace(`compaction hook: summary failed sessionID=${event.sessionID} reason=${failure}: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
 
+    if (nativeMedia) {
+      await track(ctx.session.hook("prompt", event => admitAttachments(ctx, event, nativeMedia, attachmentTarget)))
+    }
     let refreshModelsOnContext: (() => void) | undefined
     await track(
       ctx.session.hook("context", async (event) => {
         // Count turns as activity even when the event stream is unavailable.
         refreshModelsOnContext?.()
-        event.messages = preserveNativeToolResults(event.messages, refusals)
-        const options = markCompactionAndOptions(event, event.agent === "compaction")
-        if (options) {
-          options[CURSOR_HOST_AGENT_OPTION] = event.agent
-          await settleSuppliedSummary(ctx, event.sessionID)
-          await awaitHostHistoryRewrite(opencodeGlobalCacheDir(), event.sessionID)
-          delete options[CURSOR_SESSION_EDITS_DENIED_OPTION]
-          delete options[CURSOR_SESSION_PERMISSIONS_UNAVAILABLE_OPTION]
+        event.messages = preserveNativeToolResults(event.messages, refusals, event.model?.providerID)
+        if (event.model?.providerID !== CURSOR_PROVIDER_ID) return
+        if (event.agent !== "compaction") {
+          const target = nativeMedia && attachmentTarget(event.model.id)
+          await includeAttachments(ctx, event, nativeMedia, target?.wire, target?.limits)
+          if (nativeMedia && target) {
+            const access = nativeAccess(nativeMedia, target.wire)
+            selectTurnVideos(event, target.wire, target.limits, access.video, access.pdf)
+          }
         }
+        markCompactionAndOptions(event, event.agent === "compaction")
+        event.options ??= {}
+        event.options[CURSOR_HOST_AGENT_OPTION] = event.agent
+        await settleSuppliedSummary(ctx, event.sessionID)
+        await awaitHostHistoryRewrite(opencodeGlobalCacheDir(), event.sessionID)
+        delete event.options[CURSOR_SESSION_EDITS_DENIED_OPTION]
+        delete event.options[CURSOR_SESSION_PERMISSIONS_UNAVAILABLE_OPTION]
         // A compaction that delivers a plan approval applies the held turn's
         // rules. Its own session read stays best effort and reads none, like
         // the classic plugin.
@@ -659,11 +703,11 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
         }
         const info = await loadSessionForPermissions(() => ctx.session.get({ sessionID: event.sessionID })).catch(() => undefined)
         if (!info) {
-          if (options) options[CURSOR_SESSION_PERMISSIONS_UNAVAILABLE_OPTION] = true
+          event.options[CURSOR_SESSION_PERMISSIONS_UNAVAILABLE_OPTION] = true
           return
         }
         markSessionDirectory(event.sessionID, info.location.directory)
-        if (options) options[CURSOR_SESSION_EDITS_DENIED_OPTION] = sessionRulesDenyEdits(info.permissions)
+        event.options[CURSOR_SESSION_EDITS_DENIED_OPTION] = sessionRulesDenyEdits(info.permissions)
       }),
     )
 
@@ -714,25 +758,32 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
 
     await track(
       ctx.session.hook("compaction", async (event) => {
-        event.messages = preserveNativeToolResults(event.messages, refusals)
+        event.messages = preserveNativeToolResults(event.messages, refusals, event.model?.providerID)
+        if (event.model?.providerID !== CURSOR_PROVIDER_ID) return
         markCompactionAndOptions(event, true)
         await rememberSessionDirectory(event.sessionID)
-        if (event.model?.providerID !== CURSOR_PROVIDER_ID) return
         await answerCursorCompaction(event)
       }),
     )
 
     await track(
       ctx.session.hook("generate", async (event) => {
-        event.messages = preserveNativeToolResults(event.messages, refusals)
+        event.messages = preserveNativeToolResults(event.messages, refusals, event.model?.providerID)
+        if (event.model?.providerID !== CURSOR_PROVIDER_ID) return
         markCompactionAndOptions(event, false)
+        // OpenCode 2's `SessionGenerate.generate` (`packages/core/src/session/generate.ts`)
+        // runs one-shot generation (e.g. `warming` pings, `/btw`) without
+        // mutating session history or executing tool calls.
+        event.options ??= {}
+        event.options[CURSOR_SESSION_GENERATE_OPTION] = true
         await rememberSessionDirectory(event.sessionID)
       }),
     )
 
     await track(
       ctx.session.hook("title", async (event) => {
-        event.messages = preserveNativeToolResults(event.messages, refusals)
+        event.messages = preserveNativeToolResults(event.messages, refusals, event.model?.providerID)
+        if (event.model?.providerID !== CURSOR_PROVIDER_ID) return
         markCompactionAndOptions(event, false)
         await rememberSessionDirectory(event.sessionID)
       }),
@@ -743,6 +794,9 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
     let loadedCredentialGeneration = 0
     // Keep the published catalog's original age, even when it came from disk.
     let loadedCatalog: ModelCache | undefined
+    // A failed activation recheck keeps the seed visible, but that seed is not
+    // authoritative: retry after backoff even while its timestamp is still fresh.
+    let catalogNeedsRecheck = false
     let refreshRetryAt = 0
     let refreshRetryDelayMs = 0
     let ensureInflight: Promise<void> | undefined
@@ -760,7 +814,8 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
     }
     const ensureModels = (timeoutMs = MODEL_READINESS_TIMEOUT_MS): Promise<void> => {
       if (disposed) return Promise.resolve()
-      if (loadedCatalog && (isCacheFresh(loadedCatalog) || Date.now() < refreshRetryAt)) return Promise.resolve()
+      if (loadedCatalog && Date.now() < refreshRetryAt) return Promise.resolve()
+      if (loadedCatalog && !catalogNeedsRecheck && isCacheFresh(loadedCatalog)) return Promise.resolve()
       // If credentials change during an existing discovery, wait for that
       // attempt and immediately run again. The generation check prevents the
       // older attempt from suppressing the account-scoped refresh.
@@ -788,6 +843,19 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
               noteRefreshFailure()
               return
             }
+            // Keep a seed the host already showed. Do not treat that seed as a
+            // successful recheck, and do not adopt the shared cache after a
+            // credential switch.
+            if (!forceRefresh) {
+              const cached = await readCache(cacheDir)
+              if (cached?.models.length && current()) {
+                loadedCatalog = cached
+                catalogNeedsRecheck = true
+                noteRefreshFailure()
+                trace(`opencode2 models: recheck failed; keeping cached count=${cached.models.length}`)
+                return
+              }
+            }
             throw error
           }
           if (!current()) continue
@@ -802,6 +870,7 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
           if (!current()) continue
           loadedCredentialGeneration = generation
           loadedCatalog = loaded
+          catalogNeedsRecheck = false
           if (isCacheFresh(loaded)) {
             resetRefreshBackoff()
           } else {
@@ -853,6 +922,7 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
 
     const onCredentialSwitch = () => {
       loadedCatalog = undefined
+      catalogNeedsRecheck = false
       resetRefreshBackoff()
       credentialGeneration++
       usage?.credentialChanged()
@@ -860,10 +930,11 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
     const onHostEvent = (event: unknown) => {
       toolLifecycle(event)
       const type = (event as { type?: unknown } | null)?.type
-      if (usage && typeof type === "string" && EXECUTION_ENDED.has(type)) {
-        const sessionID = eventPayload(event)?.sessionID
-        if (typeof sessionID === "string") usage.executionEnded(sessionID)
-      }
+      if (typeof type !== "string") return
+      const sessionID = eventPayload(event)?.sessionID
+      if (typeof sessionID !== "string") return
+      if (type === "session.deleted") cursorPrimaries.delete(sessionID)
+      else if (EXECUTION_ENDED.has(type)) usage?.executionEnded(sessionID)
     }
 
     // Own the observer before iteration: an iterator can throw synchronously
@@ -889,9 +960,10 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
     return async () => {
       disposed = true
       clearInterval(retry)
+      // Still subscribed: a compaction that has just ended may not have reached the observer yet.
+      await saveForShutdown()
       unsubscribe?.()
       releasePermissionCalls()
-      await saveOpenTurnsForShutdown()
       disposeHostAgentModeSwitch?.()
       disposeNativePlansDir()
       trace(`opencode2 plugin: cleanup directory=${workspaceRoot}`)
@@ -916,15 +988,16 @@ function modelReadinessTimeout(): CursorTransportError {
   )
 }
 
-/** Save every open turn for the next server start, without holding shutdown up for long. */
-async function saveOpenTurnsForShutdown(): Promise<void> {
+/** Save every open turn and committed compaction for the next server start, without holding shutdown up for long. */
+async function saveForShutdown(): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const timedOut = new Promise<void>((resolve) => {
     timer = setTimeout(resolve, SHUTDOWN_SAVE_TIMEOUT_MS)
     timer.unref?.()
   })
   try {
-    await Promise.race([notifyHostInterrupt(undefined, "shutdown"), timedOut])
+    const receipts = new Promise<void>((resolve) => setImmediate(resolve)).then(settleHostHistoryRewrites)
+    await Promise.race([Promise.all([notifyHostInterrupt(undefined, "shutdown"), receipts]), timedOut])
   } finally {
     clearTimeout(timer)
   }
