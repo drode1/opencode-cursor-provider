@@ -72,12 +72,27 @@ case "$1 $2" in
 esac
 `
 
+const GH_NODE = `import { appendFileSync } from "node:fs"
+const args = process.argv.slice(2)
+appendFileSync(process.env.GH_LOG, args.join(" ") + "\\n")
+if (args[0] === "api" && args[1] === "--paginate") {
+  if (process.env.GH_FAIL) process.exit(1)
+  process.stdout.write(process.env.GH_DRAFTS ?? "")
+} else if (args[0] === "release" && args[1] === "view") {
+  process.stdout.write(process.env.GH_DIGEST ?? "")
+}
+`
+
 function publish(state: { drafts?: string; digest?: string; fail?: string; tag?: string }) {
   return withTemp(directory => {
     fs.writeFileSync(path.join(directory, "gh"), GH, { mode: 0o755 })
     const archive = path.join(directory, "pkg-1.0.0.tgz")
     fs.writeFileSync(archive, "archive")
     const log = path.join(directory, "gh.log")
+    if (process.platform === "win32") {
+      fs.writeFileSync(path.join(directory, "gh.mjs"), GH_NODE)
+      fs.writeFileSync(path.join(directory, "gh.cmd"), `@echo off\r\n"${process.execPath}" "%~dp0gh.mjs" %*\r\n`)
+    }
     const result = spawnSync("bash", ["scripts/publish-github-release.sh", state.tag ?? "v1.0.0", archive], {
       cwd: root,
       encoding: "utf8",

@@ -13,7 +13,7 @@ repo="${GH_REPO:?GH_REPO}"
 [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Недопустимый тег: $tag" >&2; exit 1; }
 test -f "$archive"
 name="$(basename "$archive")"
-digest="sha256:$(shasum -a 256 "$archive" | cut -d' ' -f1)"
+digest="sha256:$(node -e 'const fs=require("node:fs"), crypto=require("node:crypto"); process.stdout.write(crypto.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"))' "$archive")"
 notes="Пакет для установки: \`$name\`.
 
 SHA-256: \`${digest#sha256:}\`"

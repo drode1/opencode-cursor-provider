@@ -31,7 +31,7 @@ if (path.basename(archive) !== filename) fail(`expected ${filename}, got ${path.
 const env = { ...process.env, NODE_DISABLE_COMPILE_CACHE: "1" }
 const run = (command, args, cwd) => execFileSync(command, args, { cwd, env, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 })
 
-const entries = run("tar", ["-tzf", archive]).split("\n").filter(Boolean)
+const entries = run("tar", ["-tzf", archive]).split(/\r?\n/).filter(Boolean)
 const manifest = JSON.parse(run("tar", ["-xzOf", archive, "package/package.json"]))
 if (manifest.name !== expected.name || manifest.version !== expected.version) {
   fail(`archive holds ${manifest.name}@${manifest.version}, expected ${expected.name}@${expected.version}`)
