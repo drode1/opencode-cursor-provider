@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.11.102] - 2026-12-30
+
+### Fixed
+
+- The release tag holds the built package again. Tag `v0.11.101` was pushed by hand on the source commit, so OpenCode could not install it from Git.
+
 ## [0.11.101] - 2026-12-30
 
 ### Changed

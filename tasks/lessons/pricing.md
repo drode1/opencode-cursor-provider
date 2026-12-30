@@ -189,7 +189,7 @@ The generator is `scripts/generate-cursor-pricing.ts`. Guards are
   `bun run generate:pricing`, resolve every unmapped display name, run
   `bun run check:pricing`, run `bun run generate:images`, and finalize the
   changelog before editing the package version or creating a `v*` tag. The
-  steps are the [release gate](../../AGENTS.md#hard-stop--release--version-bump--tag-gate-non-optional).
+  steps are the [release gate](../../README.md#development).
   There is no scheduled pricing job. A pricing change does not bump the
   version by itself. The v0.6.4 failure forced a retag when this gate was
   skipped.

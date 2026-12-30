@@ -63,7 +63,7 @@ OpenCode 1.x (`~/.config/opencode/opencode.json`):
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.101"]
+  "plugin": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.102"]
 }
 ```
 
@@ -71,7 +71,7 @@ OpenCode 2.x (prefer a dedicated `OPENCODE_CONFIG_DIR`):
 
 ```json
 {
-  "plugins": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.101"]
+  "plugins": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.102"]
 }
 ```
 

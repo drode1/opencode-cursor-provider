@@ -184,7 +184,7 @@ This fork is installed from Git over SSH, not through the npm registry. Pin a re
 
 ```json
 {
-  "plugins": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.101"]
+  "plugins": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.102"]
 }
 ```
 

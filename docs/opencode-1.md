@@ -12,7 +12,7 @@ This fork is installed from Git over SSH, not from the npm registry. Pin a relea
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.101"]
+  "plugin": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.102"]
 }
 ```
 

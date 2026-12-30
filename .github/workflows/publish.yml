@@ -1,7 +1,7 @@
 # GitHub Release with an installable package archive. Nothing is published to a
 # package registry.
 #
-# Release flow — HARD STOP for agents/humans (the AGENTS.md release gate):
+# Release flow — HARD STOP for agents/humans (the README.md release gate):
 #   - NEVER bump package.json version or push a v* tag until local
 #     `bun run generate:pricing && bun run check:pricing` both exit 0 in the
 #     same session. Map any new Cursor display names, update the coverage
