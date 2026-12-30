@@ -2,10 +2,12 @@
 
 ## [Unreleased]
 
+## [0.11.101] - 2026-12-30
+
 ### Changed
 
-- The packaged runtime now invokes a Rust sidecar for attachment limits, offline retry policy and retry-budget decisions; the TypeScript layer remains the thin OpenCode and Cursor host adapter.
-- Release builds now assemble and verify sidecar binaries for every supported platform from a pinned Rust toolchain.
+- Release packages now bundle the Rust policy sidecar for macOS, Linux and Windows on x64 and arm64, so attachment limits, offline retry policy and retry-budget decisions come from the packaged binary without a local Rust toolchain.
+- Installation and rollback use pinned `git+ssh` release tags, with GitHub Releases kept for archive verification.
 
 ## [0.11.100] - 2026-12-29
 
