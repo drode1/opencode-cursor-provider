@@ -487,35 +487,6 @@ reads `CURSOR_USAGE_UI`, `/cursor-usage` flips it through the RPC, and a saved
 choice counts only while the variable's value is unchanged. While off, read no
 login and fetch nothing.
 
-## HARD STOP — release / version bump / tag gate (non-optional)
-
-**Do not edit the package version, create/push a `v*` tag, or publish until all
-steps 1–5 below succeed in this turn.** CI or a previous run cannot replace them.
-
-1. Run `bun run generate:pricing` against live Cursor docs.
-2. Resolve every unmapped display name in `DISPLAY_NAME_TO_MODEL_ID` or
-   `SKIP_DISPLAY_NAMES` (`scripts/generate-cursor-pricing.ts`); add wire ids to
-   `test/fixtures/cursor-pricing-models.txt` and regenerate until exit 0.
-3. Run `bun run check:pricing` successfully. Commit mapping/fixture/generated
-   `src/pricing-data.ts` changes **before** the version bump commit.
-4. Run `bun run generate:images` with a Cursor credential. It live-tests each
-   model Cursor lists once, when it has no recorded result; it does not retest
-   recorded models (`--model <id>` or `--all` do, on request) or remove ids the
-   account does not list (`--prune` does). A failed or unclear probe changes
-   nothing: an untested model is tried again by the next run, and a retested
-   one keeps its previous result. Rerun until exit 0; commit
-   `src/image-input-data.ts` before the version bump.
-5. Finalize `CHANGELOG.md`: cover every user-facing change since the release,
-   rename Unreleased to `[X.Y.Z] - YYYY-MM-DD` using the UTC release date, and
-   insert a fresh empty Unreleased section.
-6. Only then bump the version, commit with the finalized changelog and push to
-   `main`. `publish.yml` builds the package and creates the tag; never push it by
-   hand. Fork versions: upstream `X.Y.Z` becomes `X.Y.(Z*100+100)` and counts up.
-
-A request only to bump/tag/publish still requires steps 1–5 first; report their
-results before touching the version. The failed-release rationale belongs in
-[general lessons](tasks/lessons/opencode.md#auth-models-and-delivery-process).
-
 ## Changelog
 
 Use `CHANGELOG.md` → `## [Unreleased]`, with applicable `### Breaking Changes`
