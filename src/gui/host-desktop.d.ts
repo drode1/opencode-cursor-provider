@@ -1,8 +1,10 @@
 /**
- * Minimal ambient declarations for the virtual modules OpenCode 2.6+ Desktop
- * (Psychoscript contract 1.22) injects into `./gui-experimental` (`plugin.toml`
- * + `init.js`). The desktop app owns these modules at runtime; this package
- * neither bundles nor depends on `@opencode/plugin` or `@opencode/ui`.
+ * Minimal ambient declarations for what OpenCode 2.6.7+ Desktop
+ * (Psychoscript contract 1.23) gives `./gui-experimental` (`plugin.toml` +
+ * `init.js`): the virtual `@opencode/plugin` module and the JSX elements, which the
+ * global `__rune_jsx` factory builds. The desktop app owns them at runtime; this
+ * package neither bundles nor depends on `@opencode/plugin`. They follow the
+ * package's own `gui-experimental/opencode.d.ts`, narrowed to what is used here.
  */
 
 declare module "@opencode/plugin" {
@@ -121,20 +123,80 @@ declare module "@opencode/plugin" {
   export default plugin
 }
 
-declare module "@opencode/ui" {
-  export type DesktopUiNode = unknown
-
-  const ui: {
-    col(props: Record<string, unknown>, children?: readonly DesktopUiNode[]): DesktopUiNode
-    row(props: Record<string, unknown>, children?: readonly DesktopUiNode[]): DesktopUiNode
-    box(props: Record<string, unknown>, children?: readonly DesktopUiNode[]): DesktopUiNode
-    text(words: string, props?: Record<string, unknown>, extra?: Record<string, unknown>): DesktopUiNode
-    progressBar(props: Record<string, unknown>): DesktopUiNode
-    iconButton(props: Record<string, unknown>): DesktopUiNode
-  }
-
-  export default ui
+/** A node that the host's element factory returned. */
+interface DesktopUiNode {
+  readonly __node?: never
 }
+
+type DesktopUiChild = DesktopUiNode | string | boolean | null | undefined | readonly DesktopUiChild[]
+
+/** Semantic color tokens of the app's theme. */
+type DesktopColor = "text-chrome" | "text-muted" | "status-warning" | "status-danger-strong"
+
+interface DesktopNodeProps {
+  readonly key?: string
+  readonly w?: number | "full"
+  readonly minW?: number
+  readonly grow?: number
+  readonly shrink?: boolean
+  readonly dir?: "ltr" | "rtl"
+  /** The accessible name. */
+  readonly label?: string
+}
+
+interface DesktopBoxProps extends DesktopNodeProps {
+  readonly gap?: number
+  readonly px?: number
+  readonly pt?: number
+  readonly pb?: number
+  readonly align?: "start" | "center" | "end"
+  readonly children?: DesktopUiChild
+}
+
+interface DesktopTextProps extends DesktopNodeProps {
+  readonly size?: number
+  readonly weight?: "regular" | "medium"
+  readonly lineHeight?: number
+  readonly tracking?: number
+  readonly tabular?: boolean
+  readonly color?: DesktopColor
+  readonly wrap?: boolean
+  readonly truncate?: boolean
+  readonly children?: string
+}
+
+interface DesktopProgressBarProps extends DesktopNodeProps {
+  readonly value: number
+  readonly max?: number
+  readonly height?: number
+  readonly tone?: "accent" | "warning" | "danger"
+}
+
+interface DesktopIconButtonProps extends DesktopNodeProps {
+  readonly icon: "refresh"
+  readonly label: string
+  readonly help?: string
+  readonly size?: "small"
+  readonly onPress: () => void
+}
+
+declare namespace JSX {
+  type Element = DesktopUiNode
+  interface ElementChildrenAttribute {
+    children: unknown
+  }
+  interface IntrinsicElements {
+    col: DesktopBoxProps
+    row: DesktopBoxProps
+    box: DesktopBoxProps
+    text: DesktopTextProps
+    progressBar: DesktopProgressBarProps
+    iconButton: DesktopIconButtonProps
+  }
+}
+
+/** The host's element factory. `tsconfig.json` names it as `jsxFactory`. */
+declare function __rune_jsx(tag: string, props: object | null, ...children: DesktopUiChild[]): DesktopUiNode
 
 interface DesktopTaskHandle {}
 

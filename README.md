@@ -63,7 +63,7 @@ OpenCode 1.x (`~/.config/opencode/opencode.json`):
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.102"]
+  "plugin": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.103"]
 }
 ```
 
@@ -71,7 +71,7 @@ OpenCode 2.x (prefer a dedicated `OPENCODE_CONFIG_DIR`):
 
 ```json
 {
-  "plugins": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.102"]
+  "plugins": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.103"]
 }
 ```
 
@@ -85,7 +85,7 @@ The package name stays `cursor-opencode-provider`, and that name in the npm regi
 }
 ```
 
-OpenCode Desktop (2.6+) asks you to enable the plugin and its `server-rpc`
+OpenCode Desktop (2.6.7+) asks you to enable the plugin and its `server-rpc`
 capability, which the Cursor usage pill needs. It asks again when an update
 changes the plugin's desktop files. See [usage limits](docs/opencode-2.md#usage-limits).
 
@@ -281,7 +281,7 @@ Module ownership and invariants live in [AGENTS.md](AGENTS.md). Cache / token / 
 | `./plugin/opencode2` / `./server` | OpenCode 2.x plugin. An npm install loads `./server`, which also re-exports classic for the 1.18 loader |
 | `./tui` | OpenCode 2.x TUI plugin: Cursor usage in the sidebar and prompt footer |
 | `./rpc` | `cursorUsageRpc` definition for `client.rpc(...)` callers |
-| `./gui-experimental` | OpenCode 2.6+ desktop app plugin (experimental host API, `plugin.toml`): Cursor usage as a composer pill |
+| `./gui-experimental` | OpenCode 2.6.7+ desktop app plugin (experimental host API, `plugin.toml`): Cursor usage as a composer pill |
 | `./errors`, `./models`, `./pricing`, `./auth`, `./image-save` | Subpath APIs |
 
 ## Troubleshooting

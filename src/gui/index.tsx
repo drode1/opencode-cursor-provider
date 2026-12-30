@@ -1,14 +1,14 @@
 /**
- * OpenCode 2.6+ desktop app entry (`./gui-experimental`, Psychoscript
- * `plugin.toml` + `init.js`, contract 1.22): the Cursor account's usage as a
+ * OpenCode 2.6.7+ desktop app entry (`./gui-experimental`, Psychoscript
+ * `plugin.toml` + `init.js`, contract 1.23): the Cursor account's usage as a
  * composer pill on a session using a Cursor model, the pill text the TUI
  * footer's lanes, and CodexBar's cards and cost grid in the pill's popover.
  * Data comes from the server plugin's `cursor.usage` RPC (`server-rpc`
  * capability) and live `rpc.cursor.usage.changed` events.
  *
  * The desktop app evaluates one CommonJS bundle (`dist/gui-experimental/init.js`)
- * that requires only the host's virtual `@opencode/plugin` and `@opencode/ui`
- * modules. `/cursor-usage` flips the server's display switch (`usage-ui.ts`),
+ * that requires only the host's virtual `@opencode/plugin` module; JSX calls the
+ * host's global `__rune_jsx` factory. `/cursor-usage` flips the server's display switch (`usage-ui.ts`),
  * which the TUI follows too; the app's own switch in Settings › Extensions ›
  * Plugins unloads this plugin.
  */
@@ -18,7 +18,6 @@ import plugin, {
   type DesktopI18nService,
   type DesktopWindowContext,
 } from "@opencode/plugin"
-import ui, { type DesktopUiNode } from "@opencode/ui"
 import { CURSOR_PROVIDER_ID } from "../shared.js"
 import type { UsageState } from "../usage-cache.js"
 import {
@@ -44,12 +43,14 @@ export const DESKTOP_USAGE_TIMEOUT_S = 60
 const FIRST_RETRY_MS = 1_000
 const MAX_RETRY_MS = 30_000
 
-const HEADER_TEXT = Object.freeze({ size: 13, weight: "medium", lineHeight: 18, tracking: -0.04, color: "text-chrome" })
-const PLAN_TEXT = Object.freeze({ size: 13, weight: "regular", lineHeight: 18, tracking: -0.04, color: "text-muted" })
-const CARD_TITLE = Object.freeze({ size: 13, weight: "medium", lineHeight: 18, tracking: -0.04 })
-const DETAIL_TEXT = Object.freeze({ size: 12, weight: "regular", lineHeight: 16 })
-const METRIC_LABEL = Object.freeze({ size: 12, weight: "regular", lineHeight: 16, color: "text-muted" })
-const METRIC_VALUE = Object.freeze({ size: 13, lineHeight: 18, tabular: true, color: "text-chrome" })
+const HEADER_TEXT = { size: 13, weight: "medium", lineHeight: 18, tracking: -0.04, color: "text-chrome" } as const
+const PLAN_TEXT = { size: 13, weight: "regular", lineHeight: 18, tracking: -0.04, color: "text-muted" } as const
+const CARD_TITLE = { size: 13, weight: "medium", lineHeight: 18, tracking: -0.04 } as const
+const DETAIL_TEXT = { size: 12, weight: "regular", lineHeight: 16 } as const
+const METRIC_LABEL = { size: 12, weight: "regular", lineHeight: 16, color: "text-muted" } as const
+const METRIC_VALUE = { size: 13, lineHeight: 18, tabular: true, color: "text-chrome" } as const
+
+type Direction = "ltr" | "rtl"
 
 function isUsageState(value: unknown): value is UsageState {
   return !!value && typeof value === "object" && "snapshot" in value
@@ -83,7 +84,7 @@ function pillTone(tone: UsageTone | undefined): DesktopComposerPillView["tone"] 
   return tone === "warning" || tone === "danger" ? tone : undefined
 }
 
-function textColor(tone: UsageTone): string {
+function textColor(tone: UsageTone): DesktopColor {
   if (tone === "danger") return "status-danger-strong"
   if (tone === "warning") return "status-warning"
   return tone === "muted" ? "text-muted" : "text-chrome"
@@ -95,105 +96,111 @@ function barTone(tone: UsageTone): "accent" | "warning" | "danger" {
   return "accent"
 }
 
-function lineNode(line: UsageLine, dir: "ltr" | "rtl", key: string): DesktopUiNode {
-  return ui.text(line.text, DETAIL_TEXT, {
-    key,
-    color: textColor(line.tone),
-    dir,
-    wrap: true,
-    w: "full",
-  })
+function lineNode(line: UsageLine, dir: Direction, key: string) {
+  return (
+    <text key={key} {...DETAIL_TEXT} color={textColor(line.tone)} dir={dir} wrap w="full">
+      {line.text}
+    </text>
+  )
 }
 
 /** CodexBar's card: title and reset on one row, the progress bar, then pace and daily share. */
-function cardNode(card: UsageCard, dir: "ltr" | "rtl", index: number): DesktopUiNode {
-  return ui.col({ key: `cursor-usage-card-${index}`, w: "full", gap: 4 }, [
-    ui.row({ w: "full", gap: 8, align: "center" }, [
-      ui.text(card.title, CARD_TITLE, {
-        color: textColor(card.tone),
-        dir,
-        grow: 1,
-        shrink: true,
-        minW: 0,
-        truncate: true,
-      }),
-      ...(card.reset
-        ? [ui.text(card.reset, DETAIL_TEXT, { color: "text-muted", dir })]
-        : []),
-    ]),
-    ui.progressBar({
-      key: `cursor-usage-bar-${index}`,
-      w: "full",
-      value: card.leftPercent,
-      max: 100,
-      height: 4,
-      tone: barTone(card.tone),
-      label: card.title,
-    }),
-    ...card.details.map((detail, detailIndex) =>
-      lineNode(detail, dir, `cursor-usage-card-${index}-detail-${detailIndex}`),
-    ),
-  ])
+function cardNode(card: UsageCard, dir: Direction, index: number) {
+  return (
+    <col key={`cursor-usage-card-${index}`} w="full" gap={4}>
+      <row w="full" gap={8} align="center">
+        <text {...CARD_TITLE} color={textColor(card.tone)} dir={dir} grow={1} shrink minW={0} truncate>
+          {card.title}
+        </text>
+        {!!card.reset && (
+          <text {...DETAIL_TEXT} color="text-muted" dir={dir}>
+            {card.reset}
+          </text>
+        )}
+      </row>
+      <progressBar
+        key={`cursor-usage-bar-${index}`}
+        w="full"
+        value={card.leftPercent}
+        max={100}
+        height={4}
+        tone={barTone(card.tone)}
+        label={card.title}
+      />
+      {card.details.map((detail, detailIndex) =>
+        lineNode(detail, dir, `cursor-usage-card-${index}-detail-${detailIndex}`),
+      )}
+    </col>
+  )
 }
 
 /** CodexBar's cost grid: two cells to a row, a muted label over its value. */
-function metricsNode(metrics: readonly UsageMetric[], dir: "ltr" | "rtl"): DesktopUiNode {
-  const cell = (metric: UsageMetric, key: string) =>
-    ui.col({ key, grow: 1, shrink: true, minW: 0, gap: 2 }, [
-      ui.text(metric.label, METRIC_LABEL, { dir, truncate: true }),
-      ui.text(metric.value, METRIC_VALUE, {
-        weight: metric.emphasis ? "medium" : "regular",
-        dir,
-        truncate: true,
-      }),
-    ])
+function metricsNode(metrics: readonly UsageMetric[], dir: Direction) {
+  const cell = (metric: UsageMetric, key: string) => (
+    <col key={key} grow={1} shrink minW={0} gap={2}>
+      <text {...METRIC_LABEL} dir={dir} truncate>
+        {metric.label}
+      </text>
+      <text {...METRIC_VALUE} weight={metric.emphasis ? "medium" : "regular"} dir={dir} truncate>
+        {metric.value}
+      </text>
+    </col>
+  )
   const rows: DesktopUiNode[] = []
   for (let index = 0; index < metrics.length; index += 2) {
     const first = metrics[index]!
     const second = metrics[index + 1]
     rows.push(
-      ui.row({ key: `cursor-usage-metrics-${index}`, w: "full", gap: 16, align: "start" }, [
-        cell(first, `cursor-usage-metric-${index}`),
-        second
-          ? cell(second, `cursor-usage-metric-${index + 1}`)
-          : ui.box({ key: `cursor-usage-metric-${index + 1}-pad`, grow: 1, shrink: true, minW: 0 }),
-      ]),
+      <row key={`cursor-usage-metrics-${index}`} w="full" gap={16} align="start">
+        {cell(first, `cursor-usage-metric-${index}`)}
+        {second ? (
+          cell(second, `cursor-usage-metric-${index + 1}`)
+        ) : (
+          <box key={`cursor-usage-metric-${index + 1}-pad`} grow={1} shrink minW={0} />
+        )}
+      </row>,
     )
   }
-  return ui.col({ key: "cursor-usage-metrics", w: "full", gap: 8 }, rows)
+  return (
+    <col key="cursor-usage-metrics" w="full" gap={8}>
+      {rows}
+    </col>
+  )
 }
 
 /** The composer pill popover's content: header, lane cards, cost grid, and extra/status lines. */
-export function renderUsagePopover(
-  view: UsageView,
-  dir: "ltr" | "rtl",
-  onRefresh: () => void,
-): DesktopUiNode {
-  const titleChildren: DesktopUiNode[] = [
-    ui.text("Cursor Usage", HEADER_TEXT, { dir }),
-  ]
-  if (view.plan) {
-    titleChildren.push(ui.text(` · ${view.plan}`, PLAN_TEXT, { dir, truncate: true, shrink: true, minW: 0 }))
-  }
-  const children: DesktopUiNode[] = [
-    ui.row({ key: "cursor-usage-header", w: "full", gap: 8, align: "center" }, [
-      ui.row({ grow: 1, shrink: true, minW: 0, align: "center" }, titleChildren),
-      ui.iconButton({
-        key: "cursor-usage-refresh",
-        icon: "refresh",
-        label: "Refresh Cursor usage",
-        help: "Refresh Cursor usage",
-        size: "small",
-        onPress: onRefresh,
-      }),
-    ]),
-    ...view.cards.map((card, index) => cardNode(card, dir, index)),
-    ...(view.metrics.length > 0 ? [metricsNode(view.metrics, dir)] : []),
-    ...(view.lines.length > 0
-      ? [ui.col({ key: "cursor-usage-lines", w: "full", gap: 4 }, view.lines.map((line, index) => lineNode(line, dir, `cursor-usage-line-${index}`)))]
-      : []),
-  ]
-  return ui.col({ key: "cursor-usage", w: "full", gap: 12, pt: 4, px: 8, pb: 8 }, children)
+export function renderUsagePopover(view: UsageView, dir: Direction, onRefresh: () => void): DesktopUiNode {
+  return (
+    <col key="cursor-usage" w="full" gap={12} pt={4} px={8} pb={8}>
+      <row key="cursor-usage-header" w="full" gap={8} align="center">
+        <row grow={1} shrink minW={0} align="center">
+          <text {...HEADER_TEXT} dir={dir}>
+            Cursor Usage
+          </text>
+          {!!view.plan && (
+            <text {...PLAN_TEXT} dir={dir} truncate shrink minW={0}>
+              {` · ${view.plan}`}
+            </text>
+          )}
+        </row>
+        <iconButton
+          key="cursor-usage-refresh"
+          icon="refresh"
+          label="Refresh Cursor usage"
+          help="Refresh Cursor usage"
+          size="small"
+          onPress={onRefresh}
+        />
+      </row>
+      {view.cards.map((card, index) => cardNode(card, dir, index))}
+      {view.metrics.length > 0 && metricsNode(view.metrics, dir)}
+      {view.lines.length > 0 && (
+        <col key="cursor-usage-lines" w="full" gap={4}>
+          {view.lines.map((line, index) => lineNode(line, dir, `cursor-usage-line-${index}`))}
+        </col>
+      )}
+    </col>
+  )
 }
 
 const COMPACT_UNITS = ["", "K", "M", "B", "T"] as const

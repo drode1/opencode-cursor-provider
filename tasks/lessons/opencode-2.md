@@ -27,7 +27,7 @@ Operator setup: [OpenCode 2.x](../../docs/opencode-2.md).
   restart and leave ambiguous old records unread (`test/usage-cache.test.ts`).
 - **OpenCode 2.6+ Desktop skips legacy `.cjs` GUI bundles.** Export
   `./gui-experimental` as `dist/gui-experimental/plugin.toml` (Psychoscript
-  contract `1.22`, `capabilities = ["server-rpc"]`, `entry = "init.js"`),
+  contract `1.23`, `capabilities = ["server-rpc"]`, `entry = "init.js"`),
   unwrap `module.exports` directly to `plugin.defineWindow(...)` for
   `verify_module_half`, keep `plugin.toml` inside the plugin root's real path,
   and avoid top-level `Intl.NumberFormat` in shared formatters so Psychoscript

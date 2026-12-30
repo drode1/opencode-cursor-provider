@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.11.103] - 2026-12-30
+
+### Changed
+
+- The Cursor usage pill and popover in OpenCode Desktop target GUI contract `1.23` and need Desktop 2.6.7 or newer. They look and work as before; the screen is now written in TSX.
+
 ## [0.11.102] - 2026-12-30
 
 ### Fixed

@@ -59,7 +59,7 @@ function importViolations(files: readonly string[], pattern: RegExp, runtimeOnly
 // external host family through its package/config identities, not that prefix.
 const FOREIGN_VOCABULARY = /MIMOCODE(?:_[A-Z_]+)?|KILO(?:_[A-Z_]+)?|PI_CODING_AGENT_DIR|PI_CONFIG_DIR|\bactor_id\b|\bhashline\b|xd:\/\/|\bMiMo\b|\bKilo\b|\.kilo\b|checkpoint-writer|\bOCP\b|\bocp-|\boh-my-pi\b|\bOMP\b|\bDSH\b|DeepSeek Harness|deepseek-harness|@deepseek-ai\/|@earendil-works\/|@oh-my-pi\/|mimocode|kilocode|exit_plan_mode|ask_user_question|devin-opencode-provider|\bDevin\b|\bDevinPlugin\b|\bcreateDevin\b/
 
-const SOURCE_FILES = filesUnder("src", [".ts", ".d.ts"])
+const SOURCE_FILES = filesUnder("src", [".ts", ".tsx", ".d.ts"])
 const TEST_FILES = filesUnder("test", [".ts"])
   .filter(file => path.basename(file) !== "architecture.test.ts")
 const PACKAGE_FILES = ["package.json", "bun.lock"].map(name => path.join(ROOT, name))
@@ -145,15 +145,15 @@ describe("provider / compatibility-layer architecture", () => {
     expect(pkg.scripts?.typecheck).toContain("tsconfig.test.json")
   })
 
-  test("the desktop entry needs only OpenCode Desktop's virtual @opencode/plugin and @opencode/ui modules", () => {
-    const entry = path.join(ROOT, "src/gui/index.ts")
-    expect(staticImports(source(entry), /^[^.]/, true).sort()).toEqual(["@opencode/plugin", "@opencode/ui"])
+  test("the desktop entry needs only OpenCode Desktop's virtual @opencode/plugin module", () => {
+    const entry = path.join(ROOT, "src/gui/index.tsx")
+    expect(staticImports(source(entry), /^[^.]/, true).sort()).toEqual(["@opencode/plugin"])
     const manifest = path.join(ROOT, "dist/gui-experimental/plugin.toml")
     const bundle = path.join(ROOT, "dist/gui-experimental/init.js")
     if (!existsSync(bundle)) return
     expect(existsSync(manifest)).toBe(true)
     const required = [...source(bundle).matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)].map(match => match[1])
-    expect([...new Set(required)].sort()).toEqual(["@opencode/plugin", "@opencode/ui"])
+    expect([...new Set(required)].sort()).toEqual(["@opencode/plugin"])
   })
 
   test("built output preserves the boundary after build", () => {

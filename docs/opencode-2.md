@@ -184,7 +184,7 @@ This fork is installed from Git over SSH, not through the npm registry. Pin a re
 
 ```json
 {
-  "plugins": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.102"]
+  "plugins": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.103"]
 }
 ```
 
@@ -235,7 +235,7 @@ cp /absolute/path/to/cursor-opencode-provider/dist/gui-experimental/plugin.toml 
    "$OPENCODE_CONFIG_DIR/plugins/cursor/"
 ```
 
-`index.js` is the server half (provider, tools, the usage RPC); `tui.js` is the TUI half and `plugin.toml` + `init.js` the desktop app half (Psychoscript contract `1.22`) that draw [usage limits](#usage-limits). A directory without `exports` in its `package.json` loads them by these file names. If you give it `exports`, map all three: `".": "./index.js"`, `"./tui": "./tui.js"` and `"./gui-experimental": "./plugin.toml"`. OpenCode 2.6+ rejects a `plugin.toml` whose resolved real path escapes the plugin directory, so copy `plugin.toml` and `init.js` into the wrapper directory (rather than symlinking outside it) after rebuilding. Without a display half the provider works, but that client shows no Cursor usage.
+`index.js` is the server half (provider, tools, the usage RPC); `tui.js` is the TUI half and `plugin.toml` + `init.js` the desktop app half (Psychoscript contract `1.23`) that draw [usage limits](#usage-limits). A directory without `exports` in its `package.json` loads them by these file names. If you give it `exports`, map all three: `".": "./index.js"`, `"./tui": "./tui.js"` and `"./gui-experimental": "./plugin.toml"`. OpenCode 2.6+ rejects a `plugin.toml` whose resolved real path escapes the plugin directory, so copy `plugin.toml` and `init.js` into the wrapper directory (rather than symlinking outside it) after rebuilding. Without a display half the provider works, but that client shows no Cursor usage.
 
 ## Authenticate
 
@@ -436,7 +436,7 @@ The package's `./tui` entry shows usage in the TUI:
 
 Numbers use the runtime locale, as OpenCode's own counts do. *Refresh Cursor usage* refetches unless the data is under 30 s old.
 
-**OpenCode Desktop** (2.6 or later) loads the `./gui-experimental` entry instead (OpenCode's [GUI plugin API](https://opencode.ai/docs/build/plugins/gui/) is experimental). A session on a Cursor model gets a composer pill with the footer's line, colored when a lane runs low; clicking it opens a popover with the sidebar's content: cards, cost grid and extra usage. *Refresh Cursor usage* is in the command palette. The first run asks you to enable the plugin and its `server-rpc` capability, and OpenCode asks again when an update changes the plugin's files. The desktop app reads plugins from `opencode.json(c)` only, so list the plugin there. With several servers connected, the pill shows the usage of the server the current session belongs to.
+**OpenCode Desktop** (2.6.7 or later) loads the `./gui-experimental` entry instead (OpenCode's [GUI plugin API](https://opencode.ai/docs/build/plugins/gui/) is experimental). A session on a Cursor model gets a composer pill with the footer's line, colored when a lane runs low; clicking it opens a popover with the sidebar's content: cards, cost grid and extra usage. *Refresh Cursor usage* is in the command palette. The first run asks you to enable the plugin and its `server-rpc` capability, and OpenCode asks again when an update changes the plugin's files. The desktop app reads plugins from `opencode.json(c)` only, so list the plugin there. With several servers connected, the pill shows the usage of the server the current session belongs to.
 
 **Hiding usage.** One switch covers every TUI and desktop window of a server. `CURSOR_USAGE_UI` sets it: `0` hides usage, `1` or unset shows it. The server reads the variable, so set it in the environment OpenCode's service starts with and restart the service; setting it only for a TUI that joins a running service does nothing. `/cursor-usage` flips the switch at once and for good, in the TUI (palette: *Hide/Show Cursor usage*) and in the desktop app (palette: *Show or hide Cursor usage*). That choice lasts until the variable's value changes, and is kept in `<host cache>/cursor-usage/ui.json`. While usage is hidden, the server requests none from Cursor, and `cursor.usage` answers `{ snapshot: null, disabled: true }`. Another plugin that shows Cursor usage can read the same switch there, so usage is not shown twice. A TUI hidden by an earlier version hides usage in the desktop app too after the upgrade, unless a `/cursor-usage` choice was already saved on that server. That hide is kept in `ui-initial.json` beside it until the next `/cursor-usage`. If the server cannot save the hide, only the TUI stays hidden, and its next start tries again.
 

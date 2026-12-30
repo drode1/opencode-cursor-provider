@@ -9,6 +9,8 @@
     "declaration": true,
     "lib": ["es2022", "dom", "dom.iterable"],
     "types": ["node", "bun"],
+    "jsx": "react",
+    "jsxFactory": "__rune_jsx",
     "sourceMap": false
   },
   "include": ["src"]

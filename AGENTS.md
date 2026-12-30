@@ -477,9 +477,11 @@ shared failure backoff, watched files re-read periodically. Refresh only while a
 client watches. The `./tui` entry imports only host-provided `@opentui/solid`
 and `solid-js`, the RPC definition and transport-free modules. The desktop
 `./gui-experimental` entry is a Psychoscript manifest (`dist/gui-experimental/plugin.toml`,
-contract `1.22`, capability `server-rpc`) and one CommonJS bundle (`init.js`)
+contract `1.23`, capability `server-rpc`) and one CommonJS bundle (`init.js`)
 built from those transport-free modules, requiring only Desktop's virtual
-`@opencode/plugin` and `@opencode/ui` modules (with no npm dependency on them).
+`@opencode/plugin` module (with no npm dependency on it). Its screen is TSX
+(`src/gui/index.tsx`); JSX calls Desktop's global `__rune_jsx`, typed in
+`src/gui/host-desktop.d.ts`.
 Its state belongs to one server (`Servers.Current()`), and its RPC names that
 server, the Cursor composer's directory and a timeout.
 `src/usage-ui.ts` holds the one display switch for both clients: only the server

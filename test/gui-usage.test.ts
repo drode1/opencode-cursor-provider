@@ -21,29 +21,23 @@ function makeUiNode(
   return { kind, ...(text !== undefined ? { text } : {}), props, children }
 }
 
-function mergeProps(a?: Record<string, unknown>, b?: Record<string, unknown>): Record<string, unknown> {
-  return { ...(a ?? {}), ...(b ?? {}) }
+/** Desktop's own JSX factory: children arrive flat, and only `null`, `undefined` and booleans are left out. */
+function fakeJsx(tag: string, props: Record<string, unknown> | null, ...children: readonly unknown[]): FakeUiNode {
+  const items = (children as unknown[]).flat(Number.POSITIVE_INFINITY).filter((child) => child != null && typeof child !== "boolean")
+  if (tag === "text") return makeUiNode("text", props ?? {}, [], items.join(""))
+  return makeUiNode(tag, props ?? {}, items as FakeUiNode[])
 }
 
-const fakeUi = {
-  col: (props: Record<string, unknown>, children: readonly FakeUiNode[] = []) => makeUiNode("col", props, children),
-  row: (props: Record<string, unknown>, children: readonly FakeUiNode[] = []) => makeUiNode("row", props, children),
-  box: (props: Record<string, unknown>, children: readonly FakeUiNode[] = []) => makeUiNode("box", props, children),
-  text: (words: string, props?: Record<string, unknown>, extra?: Record<string, unknown>) =>
-    makeUiNode("text", mergeProps(props, extra), [], words),
-  progressBar: (props: Record<string, unknown>) => makeUiNode("progressBar", props),
-  iconButton: (props: Record<string, unknown>) => makeUiNode("iconButton", props),
-}
+;(globalThis as { __rune_jsx?: unknown }).__rune_jsx = fakeJsx
 
 const fakePlugin = {
-  contract: "1.22",
+  contract: "1.23",
   defineWindow(setup: (ctx: unknown) => void) {
     return { __half: "window" as const, __setup: setup }
   },
 }
 
 mock.module("@opencode/plugin", () => ({ default: fakePlugin }))
-mock.module("@opencode/ui", () => ({ default: fakeUi }))
 
 const {
   default: desktopPlugin,
@@ -973,7 +967,7 @@ describe("Cursor usage OpenCode Desktop (Psychoscript) plugin", () => {
     expect(h.pill().show(h.pillProps)?.label).toBe("Cursor 50% left")
   })
 
-  it("builds a plugin.toml + init.js bundle that runs without Intl and requires only @opencode/plugin and @opencode/ui", async () => {
+  it("builds a plugin.toml + init.js bundle that runs without Intl and requires only @opencode/plugin", async () => {
     const root = path.resolve(import.meta.dir, "..")
     const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as {
       version: string
@@ -989,7 +983,7 @@ describe("Cursor usage OpenCode Desktop (Psychoscript) plugin", () => {
     expect(manifest).toContain('id = "cursor-usage"')
     expect(manifest).toContain('name = "Cursor Usage"')
     expect(manifest).toContain(`version = "${pkg.version}"`)
-    expect(manifest).toContain('contract = "1.22"')
+    expect(manifest).toContain('contract = "1.23"')
     expect(manifest).toContain('entry = "init.js"')
     expect(manifest).toContain('capabilities = ["server-rpc"]')
 
@@ -1003,7 +997,6 @@ describe("Cursor usage OpenCode Desktop (Psychoscript) plugin", () => {
       new Function("require", "module", "exports", code)((name: string) => {
         required.push(name)
         if (name === "@opencode/plugin") return fakePlugin
-        if (name === "@opencode/ui") return fakeUi
         throw new Error(`unexpected require: ${name}`)
       }, module, module.exports)
 
@@ -1019,7 +1012,7 @@ describe("Cursor usage OpenCode Desktop (Psychoscript) plugin", () => {
     } finally {
       ;(globalThis as { Intl?: unknown }).Intl = savedIntl
     }
-    expect([...new Set(required)].sort()).toEqual(["@opencode/plugin", "@opencode/ui"])
+    expect([...new Set(required)].sort()).toEqual(["@opencode/plugin"])
     expect(module.exports.__half).toBe("window")
     expect(typeof module.exports.__setup).toBe("function")
   })

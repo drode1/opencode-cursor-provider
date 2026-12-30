@@ -35,7 +35,7 @@
 
 ```json
 {
-  "plugin": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.102"]
+  "plugin": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.103"]
 }
 ```
 
@@ -43,7 +43,7 @@
 
 ```json
 {
-  "plugins": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.102"]
+  "plugins": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.103"]
 }
 ```
 
