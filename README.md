@@ -28,6 +28,10 @@ Host guides: [OpenCode clones](https://github.com/oakimov/opencode-plugin-compat
 
 ![Cursor models in the OpenCode 2.x picker with Composer 2.5 selected](docs/screenshots/cursor-models.png)
 
+The Cursor usage pill in OpenCode Desktop, opened on demo numbers:
+
+![Cursor usage in OpenCode Desktop: what is left of each allowance, when it resets, and recent spend](docs/screenshots/cursor-usage.png)
+
 ## Features
 
 - Auth via browser OAuth (PKCE) or a [Grok Build API key](https://docs.grok.com/build/agents-window/security/api-keys#create-a-key)
@@ -41,6 +45,7 @@ Host guides: [OpenCode clones](https://github.com/oakimov/opencode-plugin-compat
 
 ## Requirements
 
+- For the Cursor usage pill: OpenCode Desktop 2.6.7 or newer (GUI contract 1.23)
 - [Bun](https://bun.sh) (development and tests)
 - Rust 1.100.1 with `rustfmt` and `clippy` when building from source; release packages include the platform sidecar binary
 - [OpenCode](https://opencode.ai), or a host via [OCP](https://github.com/oakimov/opencode-plugin-compat)
@@ -93,7 +98,7 @@ For development in a local checkout: `bun install && bun run build`. The build p
 
 ### Rollback
 
-Change the `git+ssh` spec to the previous release tag (for example `#v0.11.100`) and restart the host. The versioned ref selects that built package; no manual file deletion is needed. Do not delete the plugin directory by hand.
+Change the `git+ssh` spec to the previous release tag (for example `#v0.11.102`) and restart the host. The versioned ref selects that built package; no manual file deletion is needed. Do not delete the plugin directory by hand.
 
 ## OpenCode setup
 
