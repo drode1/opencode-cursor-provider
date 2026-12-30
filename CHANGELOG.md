@@ -5,6 +5,7 @@
 ### Changed
 
 - The packaged runtime now invokes a Rust sidecar for attachment limits, offline retry policy and retry-budget decisions; the TypeScript layer remains the thin OpenCode and Cursor host adapter.
+- Release builds now assemble and verify sidecar binaries for every supported platform from a pinned Rust toolchain.
 
 ## [0.11.100] - 2026-12-29
 
@@ -15,7 +16,7 @@
 - OpenCode 2.x использует стандартное поведение MCP-серверов без `codemode`; для отключения codemode у отдельных инструментов указывайте `codemode: false`.
 - Добавил поддержку Desktop GUI plugin и повторную проверку списка моделей Cursor.
 
-## [1.0.0] - 2026-12-28 (удалён)
+## [1.0.0] - 2026-12-28
 
 ### Breaking Changes
 
@@ -37,6 +38,12 @@
 - Удалил логин и пароль из адресов Git до сохранения и отправки контекста в Cursor.
 
 - В OpenCode 2.x плагин больше не добавляет параметры Cursor в запросы других провайдеров и не удаляет их одноимённые параметры.
+
+## [0.10.100] - 2026-12-13
+
+### Changed
+
+- Перенёс upstream `v0.10.0` в форк с версией `0.10.100`; сохранил поддержку OpenCode 1.x и 2.x, usage UI и background shell.
 
 ## [0.11.0] - 2026-12-25
 
