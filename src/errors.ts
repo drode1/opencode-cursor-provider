@@ -1,4 +1,5 @@
 import { APICallError } from "@ai-sdk/provider"
+import { cursorCoreOfflineCode } from "./sidecar.js"
 
 export type CursorErrorOrigin =
   | "local-cancel"
@@ -368,29 +369,25 @@ export class CursorRetryExhaustedError extends CursorProviderError {
   }
 }
 
-const OFFLINE_NETWORK_CODES = new Set([
-  "ENOTFOUND",
-  "EAI_AGAIN",
-  "ENETDOWN",
-  "ENETUNREACH",
-  "EHOSTDOWN",
-  "EHOSTUNREACH",
-])
-
 /** A local name-resolution/routing failure, including a fetch wrapper's cause. */
 export function offlineNetworkCode(error: unknown): string | undefined {
   const seen = new Set<unknown>()
   while (error && typeof error === "object" && !seen.has(error)) {
     seen.add(error)
     const code = errorCode(error)
-    if (code && OFFLINE_NETWORK_CODES.has(code)) return code
+    if (code && cursorCoreOfflineCode(code)) return code
     error = (error as { cause?: unknown }).cause
   }
   return undefined
 }
 
 const TRANSIENT_NETWORK_CODES = new Set([
-  ...OFFLINE_NETWORK_CODES,
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ENETDOWN",
+  "ENETUNREACH",
+  "EHOSTDOWN",
+  "EHOSTUNREACH",
   "ECONNABORTED",
   "ECONNREFUSED",
   "ECONNRESET",

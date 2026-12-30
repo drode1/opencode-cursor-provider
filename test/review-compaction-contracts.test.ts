@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { buildSubject } from "./build-subject.js"
+import { buildSubject, copyBuildInputs } from "./build-subject.js"
 import { posixOnly } from "./platform.js"
 
 const root = path.resolve(import.meta.dir, "..")
@@ -19,6 +19,7 @@ function run(subject: string) {
 function copySubject(): string {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "compaction-contract-"))
   fs.cpSync(path.join(root, "src"), path.join(directory, "src"), { recursive: true })
+  copyBuildInputs(directory)
   fs.symlinkSync(path.join(root, "node_modules"), path.join(directory, "node_modules"), process.platform === "win32" ? "junction" : "dir")
   return directory
 }
@@ -235,6 +236,7 @@ test("compaction contracts flag independent import failures even when ordinary r
     }
     delete env.CURSOR_API_KEY
     delete env.OPENCODE_AUTH_CONTENT
+    copyBuildInputs(directory)
     for (const file of ["tsconfig.json", "package.json"]) fs.copyFileSync(path.join(root, file), path.join(directory, file))
     await buildSubject(directory, env)
     const runRetryContract = () => spawnSync("node", [path.join(root, "scripts/review-compaction-retry.mjs"), directory], {

@@ -42,6 +42,7 @@ Host guides: [OpenCode clones](https://github.com/oakimov/opencode-plugin-compat
 ## Requirements
 
 - [Bun](https://bun.sh) (development and tests)
+- Rust 1.100.1 with `rustfmt` and `clippy` when building from source; release packages include the platform sidecar binary
 - [OpenCode](https://opencode.ai), or a host via [OCP](https://github.com/oakimov/opencode-plugin-compat)
 - An active Cursor account with API access
 
@@ -92,7 +93,7 @@ OpenCode Desktop (2.6+) asks you to enable the plugin and its `server-rpc`
 capability, which the Cursor usage pill needs. It asks again when an update
 changes the plugin's desktop files. See [usage limits](docs/opencode-2.md#usage-limits).
 
-From source: `git clone … && bun install && bun run build`. Local clones, `plugin/v2`, and leftover `providers.cursor` cleanup are in the host guides.
+From source: `git clone … && bun install && bun run build`. The build packages the Rust policy sidecar under `dist/sidecar/<platform>-<arch>/`; use `bun run check:rust` for Rust tests, formatting and Clippy. Local clones, `plugin/v2`, and leftover `providers.cursor` cleanup are in the host guides.
 
 ## OpenCode setup
 

@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { copyBuildInputs } from "./build-subject.js"
 
 const root = path.resolve(import.meta.dir, "..")
 const script = path.join(root, "scripts/review-plan-contracts.mjs")
@@ -17,6 +18,7 @@ function run(subject: string) {
 function copySubject(): string {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "plan-contract-"))
   fs.cpSync(path.join(root, "src"), path.join(directory, "src"), { recursive: true })
+  copyBuildInputs(directory)
   fs.symlinkSync(path.join(root, "node_modules"), path.join(directory, "node_modules"), process.platform === "win32" ? "junction" : "dir")
   fs.copyFileSync(path.join(root, "package.json"), path.join(directory, "package.json"))
   return directory

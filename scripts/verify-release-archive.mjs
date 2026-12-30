@@ -30,6 +30,7 @@ if (path.basename(archive) !== filename) fail(`expected ${filename}, got ${path.
 // npm and Node would otherwise leave a compile cache in TMPDIR.
 const env = { ...process.env, NODE_DISABLE_COMPILE_CACHE: "1" }
 const run = (command, args, cwd) => execFileSync(command, args, { cwd, env, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 })
+const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm"
 
 const entries = run("tar", ["-tzf", archive]).split(/\r?\n/).filter(Boolean)
 const manifest = JSON.parse(run("tar", ["-xzOf", archive, "package/package.json"]))
@@ -53,7 +54,7 @@ if (missing.length > 0) fail(`missing files: ${[...new Set(missing)].join(", ")}
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "release-check-"))
 try {
   fs.writeFileSync(path.join(temp, "package.json"), JSON.stringify({ private: true, type: "module" }))
-  run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier",
+  run(npmCommand, ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier",
     "--cache", path.join(temp, "cache"), archive], temp)
   const specifiers = Object.keys(manifest.exports)
     .filter((key) => !HOST_ONLY.has(key))

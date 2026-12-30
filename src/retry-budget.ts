@@ -1,5 +1,10 @@
 import { CursorRetryExhaustedError, type CursorProviderError } from "./errors.js"
 import { processShared } from "./process-shared.js"
+import {
+  CursorCoreRetryExhaustedError,
+  cursorCoreReserveRetry,
+  cursorCoreRetryCategory,
+} from "./sidecar.js"
 
 /** Plain data shared by the plugin and SDK copies, for one logical user turn. */
 export type RetryBudget = {
@@ -57,23 +62,35 @@ export function endlessRetriesEnabled(): boolean {
 
 /** CLI's incomplete-stream error is explicitly transport; an idle deadline is server. */
 export function retryCategory(failure: CursorProviderError): "server" | "transport" {
-  return failure.origin === "transport"
-    && failure.code !== "CURSOR_READ_IDLE_TIMEOUT" ? "transport" : "server"
+  return cursorCoreRetryCategory(failure.origin, failure.code)
 }
 
 /** Reserve one retry before either reopening locally or handing it to OpenCode. */
 export function reserveRetry(budget: RetryBudget, failure: CursorProviderError, maxAttempts?: number, now = Date.now()): void {
-  const category = retryCategory(failure)
-  const stalled = failure.code === "CURSOR_SEMANTIC_IDLE_TIMEOUT"
-  if (!stalled) budget.stallStartedAt = undefined
-  const stallExpired = stalled && budget.stallStartedAt !== undefined && now - budget.stallStartedAt >= 180_000
-  if (stallExpired || (!endlessRetriesEnabled() && (
-    budget[category] >= (category === "server" ? 3 : 10)
-    || (maxAttempts !== undefined && budget.retries >= maxAttempts - 1)
-  ))) throw new CursorRetryExhaustedError(budget.retries + 1, failure)
-  if (stalled) budget.stallStartedAt ??= now
-  budget[category]++
-  budget.retries++
+  try {
+    const next = cursorCoreReserveRetry({
+      server: budget.server,
+      transport: budget.transport,
+      retries: budget.retries,
+      stallStartedAt: budget.stallStartedAt,
+      origin: failure.origin,
+      code: failure.code,
+      maxAttempts,
+      endless: endlessRetriesEnabled(),
+      now,
+    })
+    budget.server = next.server
+    budget.transport = next.transport
+    budget.retries = next.retries
+    budget.stallStartedAt = next.stallStartedAt
+  } catch (error) {
+    if (!(error instanceof CursorCoreRetryExhaustedError)) throw error
+    budget.server = error.state.server
+    budget.transport = error.state.transport
+    budget.retries = error.state.retries
+    budget.stallStartedAt = error.state.stallStartedAt
+    throw new CursorRetryExhaustedError(error.attempts, failure)
+  }
 }
 
 export function resetRetryBudgetsForTests(): void {

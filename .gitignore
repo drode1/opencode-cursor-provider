@@ -3,6 +3,7 @@ node_modules/
 
 # Build
 dist/
+rust/**/target/
 *.tsbuildinfo
 
 # Generated local OpenCode config (absolute paths)

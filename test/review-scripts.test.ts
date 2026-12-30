@@ -2627,7 +2627,7 @@ exit 0
       ["CHECK_SWITCH_PATHS", ["turn-provenance", "early-tool-rows", "classic-tool-results", "tool-results",
         "host-history-rewrite", "compaction-run", "compaction-hook", "host-tail-note"], []],
       ["CHECK_IMAGE_PATHS", ["image-save", "image-save-tool", "image-staging", "generate-image"], []],
-      ["CHECK_READ_PATHS", ["image-input", "host-tail-note"], []],
+      ["CHECK_READ_PATHS", ["attachment-limits", "image-input", "host-tail-note"], []],
       ["CHECK_ERROR_PATHS", ["errors", "lost-run-calls"], ["src/protocol/framing.ts", "src/protocol/messages.ts",
         "src/protocol/struct.ts", "src/runtime-files.ts"]],
       ["CHECK_MCP_PATHS", ["rules", "dynamic-catalog"], ["src/context/paths.ts", "src/plugin-opencode2.ts", "src/protocol/tool-call-bridge.ts", "src/protocol/tools.ts"]],
@@ -3584,7 +3584,7 @@ print("SAW=" + str(found))
 
   it.skipIf(posixOnly)("shares independent signed Ubuntu mirrors between tests and coverage and stops on update failure", () => {
     const yaml = fs.readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8")
-    const body = yaml.match(/- &zsh-step\n +name: Install zsh\n +run: \|\n((?: {10}[^\n]*\n|\n)+)/)?.[1]
+    const body = yaml.match(/- &zsh-step\n(?: +#[^\n]*\n)* +name: Install zsh\n +run: \|\n((?: {10}[^\n]*\n|\n)+)/)?.[1]
     expect(body).toBeDefined()
     const step = body!.split("\n").map(line => line.slice(10)).join("\n")
     expect(step).toContain('mirror_file="/etc/apt/apt-mirrors.txt"')

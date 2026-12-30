@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { buildSubject } from "./build-subject.js"
+import { buildSubject, copyBuildInputs } from "./build-subject.js"
 
 const root = path.resolve(import.meta.dir, "..")
 const script = path.join(root, "scripts/review-helper-isolation-contracts.mjs")
@@ -30,6 +30,7 @@ test("helper isolation contracts accept this tree and flag each missed bug by wh
     delete env.CURSOR_API_KEY
     delete env.OPENCODE_AUTH_CONTENT
     fs.cpSync(path.join(root, "src"), path.join(directory, "src"), { recursive: true })
+    copyBuildInputs(directory)
     fs.symlinkSync(path.join(root, "node_modules"), path.join(directory, "node_modules"), process.platform === "win32" ? "junction" : "dir")
     for (const file of ["tsconfig.json", "package.json"]) fs.copyFileSync(path.join(root, file), path.join(directory, file))
     // Not the root's dist/: CI runs tests before building it, and it can be stale.

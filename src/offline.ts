@@ -5,11 +5,10 @@ import {
   offlineNetworkCode,
   type CursorProviderError,
 } from "./errors.js"
+import { cursorCoreOfflineDelay, cursorCoreLimits } from "./sidecar.js"
 
 /** How long one outage may hold a turn before it fails. */
-export const OFFLINE_RETRY_WINDOW_MS = 3 * 60 * 60_000
-const OFFLINE_BASE_DELAY_MS = 500
-const OFFLINE_MAX_DELAY_MS = 30_000
+export const OFFLINE_RETRY_WINDOW_MS = cursorCoreLimits().offlineRetryWindowMs
 
 export type OfflineClock = {
   now?: () => number
@@ -41,8 +40,7 @@ export function isOfflineFailure(error: unknown): boolean {
 
 /** Full-jitter backoff, capped, matching the Run retry delay shape. */
 export function offlineDelayMs(attempt: number, random = Math.random()): number {
-  const ceiling = Math.min(OFFLINE_MAX_DELAY_MS, OFFLINE_BASE_DELAY_MS * 2 ** Math.max(0, attempt))
-  return Math.max(1, Math.floor(random * ceiling))
+  return cursorCoreOfflineDelay(attempt, random)
 }
 
 /**

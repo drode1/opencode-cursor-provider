@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { buildSubject } from "./build-subject.js"
+import { buildSubject, copyBuildInputs } from "./build-subject.js"
 
 const root = path.resolve(import.meta.dir, "..")
 const windows = process.platform === "win32"
@@ -14,6 +14,7 @@ test("the trusted Run check detects cache-root and file-generation mutants", asy
     const env = { ...process.env, NODE_COMPILE_CACHE: path.join(directory, "node-cache"), XDG_CACHE_HOME: path.join(directory, "cache") }
     // Build this trusted source separately: CI runs tests before building dist.
     fs.cpSync(path.join(root, "src"), path.join(directory, "src"), { recursive: true })
+    copyBuildInputs(directory)
     for (const file of ["tsconfig.json", "package.json"]) fs.copyFileSync(path.join(root, file), path.join(directory, file))
     fs.symlinkSync(path.join(root, "node_modules"), path.join(directory, "node_modules"), windows ? "junction" : "dir")
     await buildSubject(directory, env)

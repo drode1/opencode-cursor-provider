@@ -186,11 +186,13 @@ CHECK_IMAGE_PATHS=(
 CHECK_READ_PATHS=(
   src/attachment-limits.ts
   src/image-input.ts
+  src/opencode2/attachment-input.ts
   src/image-save.ts
   src/language-model.ts
   src/native-media.ts
   src/opencode2/native-video.ts
   src/plugin.ts
+  src/plugin-opencode2.ts
   src/protocol/host-tail-note.ts
   src/protocol/request.ts
   src/protocol/tools.ts

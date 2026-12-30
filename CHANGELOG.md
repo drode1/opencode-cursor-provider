@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The packaged runtime now invokes a Rust sidecar for attachment limits, offline retry policy and retry-budget decisions; the TypeScript layer remains the thin OpenCode and Cursor host adapter.
+
 ## [0.11.100] - 2026-12-29
 
 ### Changed

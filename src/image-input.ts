@@ -1,11 +1,12 @@
 import { asRecord } from "./values.js"
+import { cursorCoreLimits } from "./sidecar.js"
 import { createHash } from "node:crypto"
 import { readFile, stat } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { UnsupportedFunctionalityError } from "@ai-sdk/provider"
 
-export const MAX_CURSOR_IMAGE_INPUT_BYTES = 20 * 1024 * 1024
+export const MAX_CURSOR_IMAGE_INPUT_BYTES = cursorCoreLimits().maxAttachmentBytes
 
 export type CursorImageInput = {
   data: Uint8Array

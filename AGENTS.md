@@ -1,7 +1,8 @@
 # cursor-opencode-provider
 
 OpenCode plugin and AI SDK `LanguageModelV3` provider for Cursor's Connect-RPC
-agent protocol. TypeScript ESM; Bun installs/tests; `tsc` builds `dist/`.
+agent protocol. TypeScript ESM host adapter with a packaged Rust policy sidecar;
+Bun installs/tests; `tsc` builds `dist/`.
 
 ## Working conventions
 
@@ -102,6 +103,16 @@ The executable publish surface is `dist/`; rebuild before testing a local
 `CursorSession`. Protocol tests need independent bytes or vendor definitions.
 
 ## Architecture and entrypoints
+
+The installed package uses a packaged `cursor-provider-sidecar` over
+line-oriented stdio RPC for deterministic provider policy. `src/sidecar.ts` is
+the thin process/serialization adapter; `rust/cursor-provider-core/` owns the
+attachment limits, offline classification/backoff, and retry state machine.
+OpenCode callbacks, HTTP/2 transport, Cursor wire encoding, session persistence,
+host permissions and UI remain in the TypeScript host boundary during this
+incremental migration. The Rust crate alone is not a migrated plugin: the
+package build and `test/sidecar.test.ts` must prove that the installed runtime
+invokes the binary.
 
 | Owner | Source |
 |-------|--------|

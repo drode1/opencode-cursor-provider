@@ -28,7 +28,7 @@ describe("release workflow", () => {
   test("keeps every release check, in order, before packing", () => {
     const commands = [
       "run: bun install --frozen-lockfile", "run: bun run generate:pricing",
-      "run: bun run check:pricing", "run: bun run typecheck", "name: Allow user namespaces", "run: bun test",
+      "run: bun run check:pricing", "run: bun run typecheck", "run: bun run bundle:sidecar", "name: Allow user namespaces", "run: bun test",
       "run: bun run build", "npm pack --", "node scripts/verify-release-archive.mjs",
       "bun scripts/prepare-git-package.mjs", "actions/upload-artifact@",
     ]

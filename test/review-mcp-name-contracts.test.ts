@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { buildSubject, copyBuildInputs } from "./build-subject.js"
 
 const root = path.resolve(import.meta.dir, "..")
 const script = path.join(root, "scripts/review-mcp-name-contracts.mjs")
@@ -35,9 +36,12 @@ test("MCP name contracts accept this tree", () => {
   expect(result.stdout.trimEnd()).toEndWith("REVIEW_CONTRACT_COMPLETE=MCP_NAME_CONTRACTS:passed")
 })
 
-test("MCP name contracts flag prefix stripping, dash collisions, alias suffix theft and a display without the catalog", () => {
+test("MCP name contracts flag prefix stripping, dash collisions, alias suffix theft and a display without the catalog", async () => {
   const directory = copySubject()
   try {
+    copyBuildInputs(directory)
+    fs.copyFileSync(path.join(root, "tsconfig.json"), path.join(directory, "tsconfig.json"))
+    await buildSubject(directory, { ...process.env, NODE_COMPILE_CACHE: path.join(directory, "node-cache") })
     const mutations = [
       [
         "src/protocol/tools.ts",
@@ -85,4 +89,4 @@ test("MCP name contracts flag prefix stripping, dash collisions, alias suffix th
   } finally {
     fs.rmSync(directory, { recursive: true, force: true })
   }
-}, 60_000)
+}, 180_000)

@@ -1,6 +1,19 @@
 import { spawn, spawnSync } from "node:child_process"
 import { stopProcessTree } from "./process-cleanup.js"
 
+import fs from "node:fs"
+import path from "node:path"
+
+const root = path.resolve(import.meta.dir, "..")
+
+/** Copy the inputs required by the package build into a source-only test tree. */
+export function copyBuildInputs(directory: string): void {
+  for (const entry of [".deploy", "rust"]) {
+    fs.cpSync(path.join(root, entry), path.join(directory, entry), { recursive: true })
+  }
+  fs.copyFileSync(path.join(root, "rust-toolchain.toml"), path.join(directory, "rust-toolchain.toml"))
+}
+
 /** How long a copied tree may take to build. A loaded 4-core machine needs over 20 s. */
 export const BUILD_TIMEOUT_MS = 90_000
 
