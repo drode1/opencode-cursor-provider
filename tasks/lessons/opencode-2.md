@@ -160,7 +160,7 @@ Operator setup: [OpenCode 2.x](../../docs/opencode-2.md).
 - **A new plugin header does not prove a new SDK.** Pin the intended binary,
   isolate config, use the 2.1.4 `plugins` configuration key and a local wrapper
   directory with an index entry, check the `package` that `provider.list`
-  publishes, and restart after rebuilding ([local setup](../../docs/opencode-2.md#from-a-local-clone)).
+  publishes, and restart after rebuilding ([local setup](../../docs/opencode-2.md#from-a-local-build)).
   A local build published the npm package unless an entry was exported before
   daemon start, so any path that skipped our `sdk` hook ran the published
   bundle against the local plugin (#185). Publish a verified local build's own

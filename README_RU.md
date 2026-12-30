@@ -29,7 +29,25 @@
 
 Не загружайте entrypoint для OpenCode 1.x и OpenCode 2.x одновременно.
 
-Для OpenCode 1.x архив релиза подключается URL-ом в `opencode.json`. Для OpenCode 2.x архив нужно установить в каталог и указать путь к установленному пакету в `plugins`.
+Плагин устанавливается из Git по SSH. Укажите тег релиза в спецификации:
+
+Для OpenCode 1.x в `opencode.json`:
+
+```json
+{
+  "plugin": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.101"]
+}
+```
+
+Для OpenCode 2.x в `plugins`:
+
+```json
+{
+  "plugins": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.101"]
+}
+```
+
+Чтобы обновиться или откатиться, смените тег на нужный релизный (например, `#v0.11.100`) и перезапустите OpenCode. Не удаляйте каталог плагина вручную: версионная ссылка выбирает нужную сборку.
 
 ## Вход
 

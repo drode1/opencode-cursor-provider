@@ -75,6 +75,20 @@ delete process.env.CURSOR_PROVIDER_CACHE_TTL_MS
  */
 delete process.env.CURSOR_PROGRESS_CONTINUATION
 
+/**
+ * Tests copy src/ into temporary module graphs. Those graphs have no
+ * dist/sidecar beside them, so point every graph at the checkout's built
+ * sidecar instead of an operator override.
+ */
+delete process.env.CURSOR_PROVIDER_SIDECAR
+const sidecarRoot = path.resolve(import.meta.dir, "..")
+const sidecarName = process.platform === "win32" ? "cursor-provider-sidecar.exe" : "cursor-provider-sidecar"
+const sidecarCandidate = [
+  path.join(sidecarRoot, "dist", "sidecar", `${process.platform}-${process.arch}`, sidecarName),
+  path.join(sidecarRoot, "rust", "cursor-provider-core", "target", "debug", sidecarName),
+].find(file => fs.existsSync(file))
+if (sidecarCandidate) process.env.CURSOR_PROVIDER_SIDECAR = sidecarCandidate
+
 /** Nothing a test does reaches Cursor or any other host (`test/network-guard.ts`). */
 installNetworkGuard()
 

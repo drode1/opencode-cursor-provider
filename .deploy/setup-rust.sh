@@ -28,4 +28,4 @@ chmod +x "$installer"
 
 export PATH="$HOME/.cargo/bin:$PATH"
 "$installer" -y --default-toolchain none --profile minimal --no-modify-path
-rustup toolchain install "$channel" --profile minimal --no-self-update
+rustup toolchain install "$channel" --profile minimal --no-self-update --component rustfmt --component clippy

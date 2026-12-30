@@ -32,6 +32,24 @@ const env = { ...process.env, NODE_DISABLE_COMPILE_CACHE: "1" }
 const run = (command, args, cwd) => execFileSync(command, args, { cwd, env, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 })
 const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm"
 
+// Node refuses to start a .cmd file without a shell on Windows. Quote each
+// argument for cmd.exe so temporary paths with spaces still reach npm intact.
+function quoteWindowsArgument(value) {
+  if (!/[\s"&|<>^()%!]/.test(value)) return value
+  return `"${value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`
+}
+
+function runNpm(args, cwd) {
+  const commandArgs = process.platform === "win32" ? args.map(quoteWindowsArgument) : args
+  return execFileSync(npmCommand, commandArgs, {
+    cwd,
+    env,
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+    shell: process.platform === "win32",
+  })
+}
+
 const entries = run("tar", ["-tzf", archive]).split(/\r?\n/).filter(Boolean)
 const manifest = JSON.parse(run("tar", ["-xzOf", archive, "package/package.json"]))
 if (manifest.name !== expected.name || manifest.version !== expected.version) {
@@ -54,7 +72,7 @@ if (missing.length > 0) fail(`missing files: ${[...new Set(missing)].join(", ")}
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "release-check-"))
 try {
   fs.writeFileSync(path.join(temp, "package.json"), JSON.stringify({ private: true, type: "module" }))
-  run(npmCommand, ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier",
+  runNpm(["install", "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier",
     "--cache", path.join(temp, "cache"), archive], temp)
   const specifiers = Object.keys(manifest.exports)
     .filter((key) => !HOST_ONLY.has(key))

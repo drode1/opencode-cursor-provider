@@ -180,33 +180,17 @@ session's Stop does not cancel this turn.
 
 ## From Git
 
-OpenCode installs the built package from the newest `v*` tag of this fork and checks for updates at startup and every 24 hours:
+This fork is installed from Git over SSH, not through the npm registry. Pin a release tag:
 
 ```json
 {
-  "plugins": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#semver:*"]
+  "plugins": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.101"]
 }
 ```
 
-Fork versions follow upstream: `0.11.0` becomes `0.11.100`, then `0.11.101`.
+`#semver:*` follows the newest `v*` release and checks for updates at startup and every 24 hours; a pinned tag selects that exact build. Fork versions follow upstream: `0.11.0` becomes `0.11.100`, then `0.11.101`.
 
-## From a GitHub release
-
-This fork is released as a `.tgz` asset on [GitHub Releases](https://github.com/drode1/opencode-cursor-provider/releases), not through the npm registry. OpenCode 2.x (checked on 2.6.7) does not load a tarball URL under `plugins`, so install the asset into a directory:
-
-```bash
-mkdir -p ~/.local/share/cursor-opencode-provider
-cd ~/.local/share/cursor-opencode-provider
-npm install --omit=peer https://github.com/drode1/opencode-cursor-provider/releases/download/v0.11.100/cursor-opencode-provider-0.11.100.tgz
-```
-
-```json
-{
-  "plugins": ["/Users/you/.local/share/cursor-opencode-provider/node_modules/cursor-opencode-provider"]
-}
-```
-
-Use the absolute path of your own install; `~` is not expanded here. OpenCode loads the package from that directory. To upgrade, run `npm install` with the new URL there and restart the service.
+To upgrade or roll back, change the tag (for example to `#v0.11.100`) and restart the service. The versioned ref selects the built package; do not delete the plugin directory manually. [GitHub Releases](https://github.com/drode1/opencode-cursor-provider/releases) carries the release archive and assets for verification, not as the OpenCode install route.
 
 ## Upstream from npm
 
@@ -233,7 +217,7 @@ Do not add a subpath. OpenCode 2.x reads
 export OPENCODE_CONFIG_DIR=~/.config/opencode2
 ```
 
-To load a [local build](#from-a-local-clone) instead of an installed package, create a **plugin directory** under `$OPENCODE_CONFIG_DIR/plugins/` (OpenCode 2.x rejects a bare `.js` path in config — it must be a directory with `package.json`):
+To load a [local build](#from-a-local-build) instead of an installed package, create a **plugin directory** under `$OPENCODE_CONFIG_DIR/plugins/` (OpenCode 2.x rejects a bare `.js` path in config — it must be a directory with `package.json`):
 
 ```bash
 mkdir -p "$OPENCODE_CONFIG_DIR/plugins/cursor"
@@ -361,10 +345,11 @@ OpenCode attachment handling. The OpenCode 1.x entrypoints are unchanged.
   clip for this turn. Treat the answer as unverified. A matching receipt
   confirms delivery only, not the server's internal sampling or accuracy.
 
-## From a local clone
+## From a local build
+
+In a development checkout:
 
 ```bash
-cd /absolute/path/to/cursor-opencode-provider
 bun install && bun run build
 ```
 
@@ -385,7 +370,7 @@ Example config for the plugin directory created above (with its own
 }
 ```
 
-Use the wrapper directory, rather than the provider source root, as the local plugin entry. Its `index.js` loads the clone's `dist/plugin-opencode2.js`, so the clone's `dist/index.js` is published. Check the `package` of the `cursor` provider:
+Use the wrapper directory, rather than the provider source root, as the local plugin entry. Its `index.js` loads the checkout's `dist/plugin-opencode2.js`, so the checkout's `dist/index.js` is published. Check the `package` of the `cursor` provider:
 
 ```bash
 opencode2 api provider.list
@@ -402,7 +387,7 @@ opencode2 api provider.list
   ```
 
 - **Unset `CURSOR_OPENCODE2_DEV_ENTRY` before returning to the npm plugin.** It also overrides a registry install, so the host's loader would keep importing that file.
-- **OpenCode does not install dependencies for local plugin files.** Keep the clone's `bun install` intact and load the plugin from inside the clone (a copied-out file will not resolve `protobufjs`).
+- **OpenCode does not install dependencies for local plugin files.** Keep the checkout's `bun install` intact and load the plugin from inside the checkout (a copied-out file will not resolve `protobufjs`).
 - **Rebuild after every change** (`bun run build`). The daemon reads `dist/`, not `src/`.
 - **Plugin reload does not refresh the running AI SDK.** The daemon caches SDKs and language models separately from plugin hooks. A new plugin `copy=#…` header can therefore appear while turns still use earlier code. Fully restart the daemon after rebuilding; for cost-reporting changes, confirm fresh `billing: step=` records on tool and final finishes.
 
@@ -789,7 +774,7 @@ Three plugin shapes have existed for OpenCode 2.x. Only the last one is current.
    cp "$OPENCODE_CONFIG_DIR/opencode.json" "$OPENCODE_CONFIG_DIR/opencode.json.bak"
    ```
 
-4. **Install the current plugin** ([from a GitHub release](#from-a-github-release), or a rebuilt local clone). Do not keep a next-era or dump-era `dist/` loaded via `$OPENCODE_CONFIG_DIR/plugins/cursor`.
+4. **Install the current plugin** ([from Git](#from-git), or a [local build](#from-a-local-build)). Do not keep a next-era or dump-era `dist/` loaded via `$OPENCODE_CONFIG_DIR/plugins/cursor`.
 
 ### Remove the deprecated catalog dump
 
@@ -820,7 +805,7 @@ Old `opencode.json.bak-*` copies from the dump era are safe to delete after the 
 
 Config should load **one** of:
 
-- the directory of the installed release package under `plugins` (see [From a GitHub release](#from-a-github-release)), or `"plugins": ["cursor-opencode-provider@latest"]` for [upstream](#upstream-from-npm)
+- the `git+ssh` package spec under `plugins` (see [From Git](#from-git)), or `"plugins": ["cursor-opencode-provider@latest"]` for [upstream](#upstream-from-npm)
 - a `$OPENCODE_CONFIG_DIR/plugins/<name>/` directory that re-exports `dist/plugin-opencode2.js` (local)
 
 Remove, if present:
@@ -837,7 +822,7 @@ opencode2 service set env OPENCODE_CONFIG_DIR "$OPENCODE_CONFIG_DIR"
 opencode2 service start
 ```
 
-A local clone needs no further variable; see [From a local clone](#from-a-local-clone).
+A local build needs no further variable; see [From a local build](#from-a-local-build).
 
 Then `/connect` → **Cursor** if credentials are missing. Filter the picker by provider **Cursor**. Models should appear without a `providers.cursor` block.
 
@@ -845,9 +830,9 @@ Then `/connect` → **Cursor** if credentials are missing. Filter the picker by 
 
 | Problem | What to try |
 |---------|-------------|
-| `opencode2 plugin list` shows `-` for the ID and version, or the log says `Plugin entrypoint not found` or `Package checks only support registry and Git package specs` | The `plugins` entry has a subpath. Use the installed release directory ([From a GitHub release](#from-a-github-release)) or, for upstream, the package name ([Upstream from npm](#upstream-from-npm)), then restart the service. |
-| No Cursor models in the picker | `/connect` → **Cursor** (or shared `auth.json`). Dedicated `OPENCODE_CONFIG_DIR`. Installed package: the `plugins` entry is the installed release directory (not the `.tgz` URL), or the upstream package name without a subpath. Local build: it is a **directory** re-exporting `dist/plugin-opencode2.js`, not a bare `.js`. Filter by provider **Cursor** (`time.released` is `0`). Remove leftover `providers.cursor` (see [Safe transition](#safe-transition)). |
-| Local daemon publishes the npm package | `opencode2 api provider.list` shows `"package": "aisdk:cursor-opencode-provider"` for `cursor`. Rebuild (`bun run build`) so `dist/index.js` exists, load the plugin from that build rather than a copy under `node_modules`, unset `CURSOR_OPENCODE2_USE_LOCAL_DIST`, and restart the daemon. To name the entry yourself, set `CURSOR_OPENCODE2_DEV_ENTRY` before start; see [From a local clone](#from-a-local-clone). |
+| `opencode2 plugin list` shows `-` for the ID and version, or the log says `Plugin entrypoint not found` or `Package checks only support registry and Git package specs` | The `plugins` entry has a subpath. Use the `git+ssh` package spec ([From Git](#from-git)) or, for upstream, the package name ([Upstream from npm](#upstream-from-npm)), then restart the service. |
+| No Cursor models in the picker | `/connect` → **Cursor** (or shared `auth.json`). Dedicated `OPENCODE_CONFIG_DIR`. Installed package: the `plugins` entry is the `git+ssh` package spec without a subpath, or the upstream package name. Local build: it is a **directory** re-exporting `dist/plugin-opencode2.js`, not a bare `.js`. Filter by provider **Cursor** (`time.released` is `0`). Remove leftover `providers.cursor` (see [Safe transition](#safe-transition)). |
+| Local daemon publishes the npm package | `opencode2 api provider.list` shows `"package": "aisdk:cursor-opencode-provider"` for `cursor`. Rebuild (`bun run build`) so `dist/index.js` exists, load the plugin from that build rather than a copy under `node_modules`, unset `CURSOR_OPENCODE2_USE_LOCAL_DIST`, and restart the daemon. To name the entry yourself, set `CURSOR_OPENCODE2_DEV_ENTRY` before start; see [From a local build](#from-a-local-build). |
 | No *Cursor Usage* sidebar section or footer | **No `/cursor-usage` command in the palette:** the TUI half did not load. A local wrapper needs `tui.js`, or a `"./tui"` export when its `package.json` has `exports` ([Config isolation](#config-isolation)); restart OpenCode after adding it. **The command is there:** check that it reads *Hide Cursor usage*; *Show Cursor usage* means the display is off, by `/cursor-usage` or `CURSOR_USAGE_UI=0` ([Hiding usage](#usage-limits)). The footer shows only in a session on a Cursor model, and so does the section until a first snapshot exists. **Still nothing:** the TUI waits for the server plugin's `cursor.usage` RPC, retrying up to every 30 s, so the server half (`index.js`) must load too. With `CURSOR_PROVIDER_DEBUG=1`, a host that refuses the RPC logs `opencode2 usage: rpc registration failed`. `Usage unavailable: …` in the section is the fetch's error; every process retries it 30 min later. |
 | No Cursor usage pill in OpenCode Desktop | The pill shows only on a session whose composer uses a Cursor model, once the server answered, and not while usage is hidden (run `/cursor-usage`; see [Hiding usage](#usage-limits)). Check that the plugin is listed in `opencode.json(c)` (the desktop app ignores `cli.json`) and that **Settings › Extensions › Plugins** lists it as loaded, approved (`server-rpc` capability) and switched on. A local wrapper needs `plugin.toml` and `init.js` inside the wrapper directory (not symlinked outside it), or a `"./gui-experimental"` export when its `package.json` has `exports` ([Config isolation](#config-isolation)); re-copy after `bun run build`. |
 | Usage cards but no cost grid | The grid needs every usage event of the last 7 days. A page that fails, a count that changes while paging, or a malformed event drops the grid until the next refresh; the cards stay. |

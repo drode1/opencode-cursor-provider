@@ -12,7 +12,7 @@ const ROOT = path.resolve(import.meta.dir, "..")
 const SKIPPED = new Set([
   "node_modules", "dist", "coverage", ".git", "scratch", ".review-artifacts", "eval/review/cases", "eval/review/baseline",
   // Local state .gitignore and worktree tools keep in a checkout.
-  ".claude/worktrees", ".opencode-local", ".opencode-local-1", "tasks/plans", "agent-tools", ".firecrawl",
+  ".claude/worktrees", ".worktree", ".opencode-local", ".opencode-local-1", "tasks/plans", "agent-tools", ".firecrawl",
 ])
 
 describe("documentation links", () => {

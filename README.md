@@ -56,30 +56,26 @@ Host guides: [OpenCode clones](https://github.com/oakimov/opencode-plugin-compat
 
 Do not load the 1.x and 2.x entrypoints in the same host.
 
-This fork of [oakimov/cursor-opencode-provider](https://github.com/oakimov/cursor-opencode-provider) is released only as a `.tgz` asset on [GitHub Releases](https://github.com/drode1/opencode-cursor-provider/releases); it is not published to the npm registry. OpenCode 1.x takes the asset URL; OpenCode 2.x needs a local install.
+This fork of [oakimov/cursor-opencode-provider](https://github.com/oakimov/cursor-opencode-provider) is installed from Git over SSH. It is not published to the npm registry; [GitHub Releases](https://github.com/drode1/opencode-cursor-provider/releases) carries the release archive and assets for verification. Pin a release tag in the plugin spec:
 
 OpenCode 1.x (`~/.config/opencode/opencode.json`):
 
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["https://github.com/drode1/opencode-cursor-provider/releases/download/v0.11.100/cursor-opencode-provider-0.11.100.tgz"]
+  "plugin": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.101"]
 }
 ```
 
-OpenCode 2.x (prefer a dedicated `OPENCODE_CONFIG_DIR`) does not load a tarball URL. Install the asset into a directory and configure the absolute path of the installed package:
-
-```bash
-mkdir -p ~/.local/share/cursor-opencode-provider
-cd ~/.local/share/cursor-opencode-provider
-npm install --omit=peer https://github.com/drode1/opencode-cursor-provider/releases/download/v0.11.100/cursor-opencode-provider-0.11.100.tgz
-```
+OpenCode 2.x (prefer a dedicated `OPENCODE_CONFIG_DIR`):
 
 ```json
 {
-  "plugins": ["/Users/you/.local/share/cursor-opencode-provider/node_modules/cursor-opencode-provider"]
+  "plugins": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.101"]
 }
 ```
+
+`#semver:*` follows the newest release; a pinned tag selects that exact build. To upgrade or roll back, change the tag and restart OpenCode. Do not delete the plugin directory manually; the versioned ref selects the installed build.
 
 The package name stays `cursor-opencode-provider`, and that name in the npm registry is the upstream release, without this fork's changes. To run upstream instead:
 
@@ -93,7 +89,11 @@ OpenCode Desktop (2.6+) asks you to enable the plugin and its `server-rpc`
 capability, which the Cursor usage pill needs. It asks again when an update
 changes the plugin's desktop files. See [usage limits](docs/opencode-2.md#usage-limits).
 
-From source: `git clone … && bun install && bun run build`. The build packages the Rust policy sidecar under `dist/sidecar/<platform>-<arch>/`; use `bun run check:rust` for Rust tests, formatting and Clippy. Local clones, `plugin/v2`, and leftover `providers.cursor` cleanup are in the host guides.
+For development in a local checkout: `bun install && bun run build`. The build packages the Rust policy sidecar under `dist/sidecar/<platform>-<arch>/`; use `bun run check:rust` for Rust tests, formatting and Clippy. Local builds, `plugin/v2`, and leftover `providers.cursor` cleanup are in the host guides.
+
+### Rollback
+
+Change the `git+ssh` spec to the previous release tag (for example `#v0.11.100`) and restart the host. The versioned ref selects that built package; no manual file deletion is needed. Do not delete the plugin directory by hand.
 
 ## OpenCode setup
 

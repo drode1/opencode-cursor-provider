@@ -107,7 +107,11 @@ jobs:
           toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
           test -n "$toolchain"
           bash .deploy/setup-rust.sh "${{ matrix.rustup_host }}" "${{ matrix.rustup_sha256 }}" "$toolchain"
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          case "$(uname -s)" in
+            MINGW*|MSYS*|CYGWIN*) echo "$(cygpath -w "$HOME/.cargo/bin")" >> "$GITHUB_PATH" ;;
+            *) echo "$HOME/.cargo/bin" >> "$GITHUB_PATH" ;;
+          esac
           rustup target add "${{ matrix.target }}" --toolchain "$toolchain"
           rustup override set "$toolchain"
           rustc --version
@@ -180,6 +184,28 @@ jobs:
           merge-multiple: true
           path: dist/sidecar
 
+      - name: Install pinned Rust toolchain for package build
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t rust_values < <(node -e '
+            const fs = require("fs");
+            const entry = JSON.parse(fs.readFileSync(".deploy/sidecar-platform-matrix.json", "utf8"))
+              .find(item => item.platform === "linux-x64");
+            if (!entry) process.exit(1);
+            for (const key of ["rustup_host", "rustup_sha256"]) console.log(entry[key]);
+          ')
+          toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          test -n "$toolchain"
+          bash .deploy/setup-rust.sh "${rust_values[0]}" "${rust_values[1]}" "$toolchain"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup override set "$toolchain"
+          rustc --version
+
+      - name: Build Rust sidecar
+        run: bun run bundle:sidecar
+
       - name: Verify sidecar matrix
         run: |
           node .deploy/restore-sidecar-modes.mjs
@@ -216,9 +242,7 @@ jobs:
         run: bun test
 
       - name: Build
-        run: |
-          tsc
-          bun run build:gui
+        run: bun run build
 
       - name: Pack and verify the release archive
         run: |
@@ -262,17 +286,28 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
         run: |
           set -euo pipefail
-          # A rerun keeps the tag that the first attempt pushed.
-          if git ls-remote --exit-code origin "refs/tags/$TAG" >/dev/null; then exit 0; fi
-          mkdir "$RUNNER_TEMP/tree"
-          tar -xzf "$RUNNER_TEMP/release/git-package.tar.gz" -C "$RUNNER_TEMP/tree"
-          export GIT_INDEX_FILE="$RUNNER_TEMP/index"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git -C "$RUNNER_TEMP/tree" --git-dir="$PWD/.git" --work-tree="$RUNNER_TEMP/tree" add --all --force .
-          commit="$(git commit-tree "$(git write-tree)" -m "Собранный пакет $TAG" -m "Исходный коммит: $GITHUB_SHA")"
-          git tag -a "$TAG" "$commit" -m "Релиз $TAG"
-          git push origin "refs/tags/$TAG"
+          # A rerun keeps the tag that the first attempt pushed.
+          if ! git ls-remote --exit-code origin "refs/tags/$TAG" >/dev/null; then
+            mkdir "$RUNNER_TEMP/tree"
+            tar -xzf "$RUNNER_TEMP/release/git-package.tar.gz" -C "$RUNNER_TEMP/tree"
+            export GIT_INDEX_FILE="$RUNNER_TEMP/index"
+            git -C "$RUNNER_TEMP/tree" --git-dir="$PWD/.git" --work-tree="$RUNNER_TEMP/tree" add --all --force .
+            commit="$(git commit-tree "$(git write-tree)" -p "$GITHUB_SHA" -m "Собранный пакет $TAG" -m "Исходный коммит: $GITHUB_SHA")"
+            git tag -a "$TAG" "$commit" -m "Релиз $TAG"
+            git push origin "refs/tags/$TAG"
+          fi
+          # Keep the tag commit reachable from main without changing main's tree.
+          git fetch --no-tags origin main
+          main_commit="$(git rev-parse FETCH_HEAD)"
+          git fetch --no-tags origin "+refs/tags/$TAG:refs/tags/$TAG"
+          tag_commit="$(git rev-parse "$TAG^{commit}")"
+          if ! git merge-base --is-ancestor "$tag_commit" "$main_commit"; then
+            tree="$(git rev-parse "$main_commit^{tree}")"
+            merge="$(git commit-tree "$tree" -p "$main_commit" -p "$tag_commit" -m "Свёл релиз $TAG в main")"
+            git push origin "$merge:refs/heads/main"
+          fi
 
       - name: Create the release and attach the archive
         env:

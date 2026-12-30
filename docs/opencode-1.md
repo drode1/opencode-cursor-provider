@@ -5,26 +5,26 @@ Classic OpenCode and the 1.18 Effect/Promise **v2** plugin API. For OpenCode 2.x
 This guide follows the development checkout. Check [Unreleased](../CHANGELOG.md#unreleased)
 for fixes that require a rebuilt local install until the next release.
 
-## From a GitHub release
+## From Git
 
-This fork is released as a `.tgz` asset on [GitHub Releases](https://github.com/drode1/opencode-cursor-provider/releases), not through the npm registry. OpenCode installs the configured URL at startup:
+This fork is installed from Git over SSH, not from the npm registry. Pin a release tag:
 
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["https://github.com/drode1/opencode-cursor-provider/releases/download/v0.11.100/cursor-opencode-provider-0.11.100.tgz"]
+  "plugin": ["git+ssh://git@github.com/drode1/opencode-cursor-provider.git#v0.11.101"]
 }
 ```
 
-To upgrade, change the URL to the new release.
+`#semver:*` follows the newest release; a pinned tag selects that exact build. To upgrade or roll back, change the tag (for example to `#v0.11.100`) and restart OpenCode. Do not delete the plugin directory manually; the versioned ref selects the built package.
 
 Leave out the `provider.cursor` block: the classic plugin registers it on startup (as **Cursor Integration**) using the installed package's own entry. A leftover `"npm": "cursor-opencode-provider"` there installs the upstream package from the npm registry instead. Model entries come from the local cache. After auth, startup and reload recheck Cursor's model list even when that cache is still fresh. If the recheck fails, the cached list stays in place.
 
-## From a local clone
+## From a local build
+
+In a development checkout:
 
 ```bash
-git clone git@github.com:drode1/opencode-cursor-provider.git
-cd opencode-cursor-provider
 bun install
 bun run build
 ```
@@ -44,7 +44,7 @@ Point classic OpenCode config at the built files with absolute `file://` URLs:
 }
 ```
 
-OpenCode does not install dependencies for a copied-out plugin file. Load the plugin from inside the clone so `protobufjs` resolves. Rebuild (`bun run build`) after every change; the host reads `dist/`, not `src/`.
+OpenCode does not install dependencies for a copied-out plugin file. Load the plugin from inside the checkout so `protobufjs` resolves. Rebuild (`bun run build`) after every change; the host reads `dist/`, not `src/`.
 
 ## 1.18 v2 plugin API
 
@@ -56,8 +56,8 @@ For OpenCode builds that use the Effect/Promise **v2** plugin API (`plugins` fie
 }
 ```
 
-Point it at a local clone, or at `node_modules/cursor-opencode-provider` where you ran
-`npm install cursor-opencode-provider`. A package subpath such as `cursor-opencode-provider/plugin/v2`
+Point it at a local build, or at the directory where your package manager installed
+`cursor-opencode-provider`. A package subpath such as `cursor-opencode-provider/plugin/v2`
 does not work here: npm reads it as a local directory, and OpenCode 1.x skips the failed plugin without an error.
 
 That entry registers the provider via `ctx.aisdk.sdk` / `ctx.aisdk.language`. Keep the classic `plugin` entry for auth **and** plugin tools (notably `cursor_image_save` / `custom_websearch`): the 1.18 `/v2/promise` API has no `tool` domain, so a v2-only load silently disables Cursor image generation.
