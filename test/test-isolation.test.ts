@@ -145,7 +145,7 @@ function runFixture(name: string, env: NodeJS.ProcessEnv = process.env): { exitC
   })
   const output = `${child.stdout.toString()}${child.stderr.toString()}`
   const count = (label: string) => Number(new RegExp(`^\\s*(\\d+) ${label}$`, "m").exec(output)?.[1])
-  return { exitCode: child.exitCode, output, pass: count("pass"), fail: count("fail") }
+  return { exitCode: child.exitCode ?? -1, output, pass: count("pass"), fail: count("fail") }
 }
 
 describe("a test that breaks isolation", () => {

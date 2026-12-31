@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
 import path from "node:path"
-import ts from "typescript"
 
 const ROOT = path.resolve(import.meta.dir, "..")
 
@@ -41,12 +40,11 @@ function violations(files: readonly string[], pattern: RegExp): string[] {
 }
 
 function staticImports(text: string, modulePattern: RegExp, runtimeOnly = false): string[] {
-  const parsed = ts.createSourceFile("surface.ts", text, ts.ScriptTarget.Latest, true)
-  return parsed.statements.flatMap(statement => {
-    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) return []
-    if (runtimeOnly && statement.importClause?.isTypeOnly) return []
+  // TypeScript 7 has no parser API, and Bun's drops type-only imports.
+  return [...text.matchAll(/^import\s+(type\s+(?!from\b|,))?(?:[^;'"]*?\bfrom\s*)?["']([^"']+)["']/gm)].flatMap(([, typeOnly, specifier]) => {
+    if (runtimeOnly && typeOnly) return []
     modulePattern.lastIndex = 0
-    return modulePattern.test(statement.moduleSpecifier.text) ? [statement.moduleSpecifier.text] : []
+    return modulePattern.test(specifier!) ? [specifier!] : []
   })
 }
 
