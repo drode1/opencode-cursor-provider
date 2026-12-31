@@ -369,13 +369,22 @@ export class CursorRetryExhaustedError extends CursorProviderError {
   }
 }
 
+/** A policy program that cannot run must not take the place of the failure being classified. */
+function isOfflineCode(code: string): boolean {
+  try {
+    return cursorCoreOfflineCode(code) !== undefined
+  } catch {
+    return false
+  }
+}
+
 /** A local name-resolution/routing failure, including a fetch wrapper's cause. */
 export function offlineNetworkCode(error: unknown): string | undefined {
   const seen = new Set<unknown>()
   while (error && typeof error === "object" && !seen.has(error)) {
     seen.add(error)
     const code = errorCode(error)
-    if (code && cursorCoreOfflineCode(code)) return code
+    if (code && isOfflineCode(code)) return code
     error = (error as { cause?: unknown }).cause
   }
   return undefined

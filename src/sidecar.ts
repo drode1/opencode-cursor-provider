@@ -69,20 +69,7 @@ function parseRawResponse(output: string): string[] {
 }
 
 function callRaw(command: string, fields: string[] = []): string[] {
-  const request = [PROTOCOL, command, ...fields].join("\t") + "\n"
-  let output: string
-  try {
-    output = execFileSync(resolveCursorSidecarPath(), [], {
-      input: request,
-      encoding: "utf8",
-      maxBuffer: MAX_OUTPUT_BYTES,
-      timeout: 2_000,
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"],
-    })
-  } catch (error) {
-    throw new Error("Cursor Rust sidecar failed to execute", { cause: error })
-  }
+  const output = runRaw(command, fields)
   const response = parseRawResponse(output)
   if (response[1] === "error") {
     throw new Error(decode(response[2] ?? "") || "Cursor Rust sidecar rejected the request")
@@ -93,9 +80,8 @@ function callRaw(command: string, fields: string[] = []): string[] {
   return response.slice(3)
 }
 
-export function cursorCoreCall(command: string, fields: string[] = []): string[] {
-  return callRaw(command, fields)
-}
+// The limits are read on first use; a package without the program still must not load.
+resolveCursorSidecarPath()
 
 let cachedLimits: CursorCoreLimits | undefined
 
@@ -124,11 +110,18 @@ export function cursorCoreRetryCategory(origin: string, code?: string): "server"
   return response[0]
 }
 
+// One failure asks about the same few codes several times, and each question starts a process.
+const offlineCodes = new Map<string, string | undefined>()
+const MAX_OFFLINE_CODES = 64
+
 export function cursorCoreOfflineCode(code: string): string | undefined {
+  if (offlineCodes.has(code)) return offlineCodes.get(code)
   const response = callRaw("offline-code", [encode(code)])
   if (response.length !== 1) throw new Error("Cursor Rust sidecar returned invalid offline code")
-  if (response[0] === "-") return undefined
-  return decode(response[0]!)
+  const result = response[0] === "-" ? undefined : decode(response[0]!)
+  if (offlineCodes.size >= MAX_OFFLINE_CODES) offlineCodes.clear()
+  offlineCodes.set(code, result)
+  return result
 }
 
 export function cursorCoreOfflineDelay(attempt: number, random: number): number {

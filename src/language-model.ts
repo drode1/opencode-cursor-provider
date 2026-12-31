@@ -432,7 +432,7 @@ import {
   extractCursorPromptImages,
   extractCursorToolResultImages,
   imageContentHash,
-  MAX_CURSOR_IMAGE_INPUT_BYTES,
+  maxCursorImageInputBytes,
   type CursorImageInput,
 } from "./image-input.js"
 import {
@@ -3946,7 +3946,7 @@ async function startSession(
   if (imageExtraction.omittedCount) {
     userText = appendMidConversationMessage(userText,
       `[${imageExtraction.omittedCount} earlier image(s) could not be attached: unreadable, or past the ` +
-      `${MAX_CURSOR_IMAGE_INPUT_BYTES / 1024 / 1024} MiB image budget. Their pixels are unavailable.]`)
+      `${maxCursorImageInputBytes() / 1024 / 1024} MiB image budget. Their pixels are unavailable.]`)
     trace(`image input: omitted ${imageExtraction.omittedCount} unreadable or over-budget earlier image(s)`)
   }
   if (imageExtraction.duplicateCount > 0) {
@@ -9981,10 +9981,10 @@ export async function decodeTrailingToolImages(
   session: CursorSession,
   results: ExtractedToolResult[],
   signal?: AbortSignal,
-  maxBytes = MAX_CURSOR_IMAGE_INPUT_BYTES,
+  maxBytes = maxCursorImageInputBytes(),
 ): Promise<ExtractedToolResult[]> {
   const decoded: ExtractedToolResult[] = []
-  let remaining = Math.min(MAX_CURSOR_IMAGE_INPUT_BYTES, Math.max(0, maxBytes))
+  let remaining = Math.min(maxCursorImageInputBytes(), Math.max(0, maxBytes))
   for (const result of results) {
     signal?.throwIfAborted()
     const pending = result.sessionId === session.sessionId ? session.pending.get(result.execId) : undefined

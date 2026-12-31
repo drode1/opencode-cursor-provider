@@ -8,7 +8,7 @@ import {
 import { cursorCoreOfflineDelay, cursorCoreLimits } from "./sidecar.js"
 
 /** How long one outage may hold a turn before it fails. */
-export const OFFLINE_RETRY_WINDOW_MS = cursorCoreLimits().offlineRetryWindowMs
+export const offlineRetryWindowMs = () => cursorCoreLimits().offlineRetryWindowMs
 
 export type OfflineClock = {
   now?: () => number
@@ -50,7 +50,7 @@ export function offlineDelayMs(attempt: number, random = Math.random()): number 
 export async function waitOffline(wait: OfflineWait, failure: CursorProviderError, signal?: AbortSignal): Promise<void> {
   const now = testClock?.now ?? Date.now
   const sleep = testClock?.sleep ?? defaultSleep
-  const windowMs = testClock?.windowMs ?? OFFLINE_RETRY_WINDOW_MS
+  const windowMs = testClock?.windowMs ?? offlineRetryWindowMs()
   // Each call follows one failed attempt. A wait that exhausts the window
   // never opens another Run, so it must not count that unmade attempt.
   wait.attempts++

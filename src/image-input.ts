@@ -6,7 +6,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { UnsupportedFunctionalityError } from "@ai-sdk/provider"
 
-export const MAX_CURSOR_IMAGE_INPUT_BYTES = cursorCoreLimits().maxAttachmentBytes
+export const maxCursorImageInputBytes = () => cursorCoreLimits().maxAttachmentBytes
 
 export type CursorImageInput = {
   data: Uint8Array
@@ -102,14 +102,14 @@ function assertImageSize(size: number, remaining: number): void {
   if (size > remaining) {
     unsupported(
       "image input",
-      `Cursor provider image attachments exceed the ${MAX_CURSOR_IMAGE_INPUT_BYTES / 1024 / 1024} MiB limit`,
+      `Cursor provider image attachments exceed the ${maxCursorImageInputBytes() / 1024 / 1024} MiB limit`,
     )
   }
 }
 
 function cursorImageBudget(value: number): number {
-  if (!Number.isFinite(value)) return MAX_CURSOR_IMAGE_INPUT_BYTES
-  return Math.min(MAX_CURSOR_IMAGE_INPUT_BYTES, Math.max(0, Math.floor(value)))
+  if (!Number.isFinite(value)) return maxCursorImageInputBytes()
+  return Math.min(maxCursorImageInputBytes(), Math.max(0, Math.floor(value)))
 }
 
 /** The hash a Run's history-image set keys an image by. */
@@ -239,7 +239,7 @@ async function decodeCursorImagePart(
 export async function extractCursorUserImages(
   lastUser: Record<string, unknown> | undefined,
   signal?: AbortSignal,
-  maxBytes = MAX_CURSOR_IMAGE_INPUT_BYTES,
+  maxBytes = maxCursorImageInputBytes(),
 ): Promise<CursorImageInput[]> {
   if (!lastUser || !Array.isArray(lastUser.content)) return []
 
@@ -342,7 +342,7 @@ export async function extractCursorHistoryImages(
   } = {},
 ): Promise<CursorHistoryImageExtraction> {
   const candidates = cursorHistoryImageParts(prompt)
-  const maxBytes = cursorImageBudget(options.maxBytes ?? MAX_CURSOR_IMAGE_INPUT_BYTES)
+  const maxBytes = cursorImageBudget(options.maxBytes ?? maxCursorImageInputBytes())
   const images: CursorImageInput[] = []
   const hashes: string[] = []
   const hashesThisTurn = new Set<string>()
@@ -355,7 +355,7 @@ export async function extractCursorHistoryImages(
     let image: CursorImageInput
     try {
       image = await decodeCursorImagePart(
-        file, MAX_CURSOR_IMAGE_INPUT_BYTES, options.signal,
+        file, maxCursorImageInputBytes(), options.signal,
         `image-${(options.filenameOffset ?? 0) + images.length + 1}`,
       )
     } catch (error) {
@@ -395,7 +395,7 @@ export async function extractCursorToolResultImages(
   parts: readonly unknown[],
   options: { signal?: AbortSignal; maxBytes?: number; maxImages?: number } = {},
 ): Promise<{ images: CursorImageInput[]; hashes: string[]; omittedCount: number }> {
-  const maxBytes = cursorImageBudget(options.maxBytes ?? MAX_CURSOR_IMAGE_INPUT_BYTES)
+  const maxBytes = cursorImageBudget(options.maxBytes ?? maxCursorImageInputBytes())
   const images: CursorImageInput[] = []
   const hashes: string[] = []
   let totalBytes = 0
@@ -438,7 +438,7 @@ export async function extractCursorPromptImages(
     maxBytes?: number
   } = {},
 ): Promise<CursorHistoryImageExtraction> {
-  const maxBytes = cursorImageBudget(options.maxBytes ?? MAX_CURSOR_IMAGE_INPUT_BYTES)
+  const maxBytes = cursorImageBudget(options.maxBytes ?? maxCursorImageInputBytes())
   // A queued prompt may have several user messages. Keep explicit images in
   // order and give the entire batch priority over older history. Use the
   // caller's last-user projection, which already excludes native documents

@@ -6,7 +6,7 @@ import {
   setOfflineClockForTests,
   startOfflineWait,
   waitOffline,
-  OFFLINE_RETRY_WINDOW_MS,
+  offlineRetryWindowMs,
 } from "../src/offline.js"
 
 const transport = (code?: string, cause?: unknown) => new CursorTransportError("Cursor HTTP/2 connection failed", {
@@ -121,6 +121,6 @@ describe("offline wait", () => {
   })
 
   it("uses a 3 hour window by default", () => {
-    expect(OFFLINE_RETRY_WINDOW_MS).toBe(3 * 60 * 60_000)
+    expect(offlineRetryWindowMs()).toBe(3 * 60 * 60_000)
   })
 })

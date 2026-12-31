@@ -4,7 +4,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { sniffImageMime } from "../image-bytes.js"
 import { canForwardCursorImages } from "../model-metadata.js"
-import { attachmentLimits, MAX_RUN_BYTES, USER_ATTACHMENTS } from "../attachment-limits.js"
+import { attachmentLimits, USER_ATTACHMENTS } from "../attachment-limits.js"
 import { isPdf, MEDIA_REJECTION_PREFIX, nativeAccess, rejectMedia, userBatchStart, type NativeMediaOptions } from "../native-media.js"
 import { CURSOR_PROVIDER_ID } from "../shared.js"
 import { asRecord } from "../values.js"
@@ -250,7 +250,7 @@ export async function admitAttachments(ctx: PluginContext, event: SessionPrompt,
 async function readUserAttachment(ctx: Reader, event: Pick<SessionContext, "sessionID" | "agent">,
   source: Record<string, unknown>) {
   const size = source.size
-  if (typeof size !== "number" || !Number.isSafeInteger(size) || size <= 0 || size > MAX_RUN_BYTES) {
+  if (typeof size !== "number" || !Number.isSafeInteger(size) || size <= 0 || size > attachmentLimits().maxRequestBytes) {
     rejectMedia("Invalid attachment size.")
   }
   if (typeof source.base64 === "string") {

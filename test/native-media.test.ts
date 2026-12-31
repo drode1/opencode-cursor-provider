@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url"
 import { withTempHostCache } from "./host-cache.js"
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import { attachmentLimits, USER_ATTACHMENTS } from "../src/attachment-limits.js"
-import { MEDIA_REJECTION_PREFIX, MAX_INLINE_VIDEO_BYTES, VIDEO_OPTION, nativeAccess, nativeSelection,
+import { MEDIA_REJECTION_PREFIX, VIDEO_OPTION, nativeAccess, nativeSelection,
   parseNativeMedia, readPdfPart, readVideoPart, restoreSelectedVideos } from "../src/native-media.js"
 import { encodedVideoHashes, videoReceipt } from "../src/protocol/video-receipt.js"
 import protobuf from "protobufjs"
@@ -598,8 +598,8 @@ describe("native attachments", () => {
       expect(() => readPdfPart({ ...document, data }, 100)).toThrow()
     }
     expect(() => readPdfPart(document, pdf.length - 1)).toThrow()
-    expect(() => readVideoPart({ ...video, data: mp4.subarray(0, -1) }, MAX_INLINE_VIDEO_BYTES)).toThrow()
-    expect(() => readVideoPart({ ...video, data: new Uint8Array(MAX_INLINE_VIDEO_BYTES + 1) }, Infinity)).toThrow()
+    expect(() => readVideoPart({ ...video, data: mp4.subarray(0, -1) }, attachmentLimits().maxInlineVideoBytes)).toThrow()
+    expect(() => readVideoPart({ ...video, data: new Uint8Array(attachmentLimits().maxInlineVideoBytes + 1) }, Infinity)).toThrow()
     expect(() => nativeSelection([{ role: "user", content: Array(6).fill(video) }], access)).toThrow()
     const caption: LanguageModelV3CallOptions["prompt"] = [{ role: "user", content: [
       { type: "text", text: "Attached media from tool result:" }, document,

@@ -84,7 +84,8 @@ export function reserveRetry(budget: RetryBudget, failure: CursorProviderError, 
     budget.retries = next.retries
     budget.stallStartedAt = next.stallStartedAt
   } catch (error) {
-    if (!(error instanceof CursorCoreRetryExhaustedError)) throw error
+    // Without the policy program no retry can be allowed, and the user needs Cursor's own failure.
+    if (!(error instanceof CursorCoreRetryExhaustedError)) throw new CursorRetryExhaustedError(budget.retries + 1, failure)
     budget.server = error.state.server
     budget.transport = error.state.transport
     budget.retries = error.state.retries

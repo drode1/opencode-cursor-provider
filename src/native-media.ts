@@ -1,7 +1,7 @@
 /** Byte-preserving agent.v1 attachment transport. No file or network I/O. */
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import { CursorProtocolError, hostFacingError } from "./errors.js"
-import { attachmentLimits, MAX_INLINE_VIDEO_BYTES } from "./attachment-limits.js"
+import { attachmentLimits } from "./attachment-limits.js"
 import { hostTailNote } from "./protocol/host-tail-note.js"
 import { canForwardCursorImages } from "./model-metadata.js"
 import { asRecord, stringOrEmpty } from "./values.js"
@@ -16,7 +16,6 @@ export type NativeMediaOptions = {
 export type NativeAccess = { pdf: boolean; video: boolean }
 export type NativeDocument = { data: Uint8Array; mimeType: "application/pdf"; filename: string }
 export type NativeVideo = { data: Uint8Array; mimeType: "video/mp4" | "video/webm"; filename: string; fps?: number }
-export { MAX_INLINE_VIDEO_BYTES }
 export const MAX_INLINE_VIDEOS = 5
 
 export const VIDEO_OPTION = "cursorSelectedVideos"
@@ -138,10 +137,10 @@ export function readPdfPart(value: unknown, limit: number): Uint8Array {
   return data
 }
 
-export function readVideoPart(file: Record<string, unknown>, limit: number, ceiling = MAX_INLINE_VIDEO_BYTES): NativeVideo {
+export function readVideoPart(file: Record<string, unknown>, limit: number, ceiling = Infinity): NativeVideo {
   const mimeType = file.mediaType
   if (mimeType !== "video/mp4" && mimeType !== "video/webm") return unsupported("Only inline MP4 and WebM are supported")
-  const data = inlineBytes(file.data, mimeType, Math.min(MAX_INLINE_VIDEO_BYTES, ceiling, limit))
+  const data = inlineBytes(file.data, mimeType, Math.min(attachmentLimits().maxInlineVideoBytes, ceiling, limit))
   const head = Buffer.from(data.buffer, data.byteOffset, Math.min(4096, data.length))
   if (mimeType === "video/mp4" ? !isMp4(data) : head.length < 8 || head.readUInt32BE(0) !== 0x1a45dfa3 || !head.includes("webm")) {
     return unsupported("Video container does not match the declared format")
