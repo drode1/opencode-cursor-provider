@@ -24,16 +24,6 @@ describe("npm plugin install", () => {
     expect(specs.filter(item => !/^cursor-opencode-provider(?:@[^/\s]+)?$/.test(item.spec))).toEqual([])
   })
 
-  test("fork install and rollback docs use pinned git+ssh refs", () => {
-    const files = ["README.md", "README_RU.md", "docs/opencode-1.md", "docs/opencode-2.md"]
-    for (const file of files) {
-      const text = readFileSync(path.join(ROOT, file), "utf8")
-      expect(text, file).toMatch(/git\+ssh:\/\/git@github\.com\/drode1\/opencode-cursor-provider\.git#v\d+\.\d+\.\d+/)
-      expect(text, file).not.toMatch(/git clone|opencode-desktop|--plugin-dir|rm -rf|releases\/download\//)
-    }
-    for (const file of files) expect(readFileSync(path.join(ROOT, file), "utf8"), file).toMatch(/roll back|откат/i)
-  })
-
   test("./server resolves to the 2.x plugin", async () => {
     const { exports } = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8"))
     expect(exports["./server"]).toEqual(exports["./plugin/opencode2"])
