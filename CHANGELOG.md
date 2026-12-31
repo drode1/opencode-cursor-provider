@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Changed
+
+- OpenCode 2.x starts with less work: the model list is published once instead of twice when Cursor still lists the models the cache held, and loading the plugin no longer runs the bundled policy program.
+- The provider uses protobufjs 8. Messages to and from Cursor are unchanged.
+
+### Fixed
+
+- When the bundled policy program cannot run, a failed turn shows Cursor's own error instead of `Cursor Rust sidecar failed to execute`.
+
 ## [0.11.103] - 2026-12-30
 
 ### Changed

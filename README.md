@@ -46,9 +46,9 @@ The Cursor usage pill in OpenCode Desktop, opened on demo numbers:
 ## Requirements
 
 - For the Cursor usage pill: OpenCode Desktop 2.6.7 or newer (GUI contract 1.23)
-- [Bun](https://bun.sh) (development and tests)
+- [Bun](https://bun.sh) 1.5 or newer (development and tests)
 - Rust 1.100.1 with `rustfmt` and `clippy` when building from source; release packages include the platform sidecar binary
-- [OpenCode](https://opencode.ai), or a host via [OCP](https://github.com/oakimov/opencode-plugin-compat)
+- The latest [OpenCode](https://opencode.ai) 1.x or 2.x (2.x is checked on 2.7.0), or a host via [OCP](https://github.com/oakimov/opencode-plugin-compat)
 - An active Cursor account with API access
 
 ## Installation

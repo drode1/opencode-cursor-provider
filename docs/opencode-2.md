@@ -637,6 +637,11 @@ answers itself, need no result in history; nor does the provider's bare-status
 refusal of Cursor's request to move a running shell or subagent to the
 background, or an AwaitShell Cursor ran that slept its whole length or timed
 out with the shell still running.
+When Cursor refuses a Run because it is overloaded, the provider tries again up
+to three times, with Cursor CLI's pauses: a short growing one, or the delay
+Cursor names, at most 30 s each. The chat shows nothing meanwhile and then ends
+with `capacity_limit`; before a pause of 3 s or more the `cursor.usage` RPC
+sends a `retry` event. Stop ends the wait.
 An early steer or host note Cursor took into that Run does not block the
 rebuild when host history holds it: a steer once OpenCode has added its copy,
 a note while its text is still in history.

@@ -27,9 +27,9 @@
 ## Требования
 
 - для плашки расхода Cursor: OpenCode Desktop 2.6.7 или новее (контракт GUI 1.23);
-- [Bun](https://bun.sh) для разработки и тестов;
+- [Bun](https://bun.sh) 1.5 или новее для разработки и тестов;
 - Rust 1.100.1 с `rustfmt` и `clippy` для сборки из исходников; в релизных пакетах уже есть бинарник sidecar для платформы;
-- [OpenCode](https://opencode.ai) или хост через [OCP](https://github.com/oakimov/opencode-plugin-compat);
+- последняя версия [OpenCode](https://opencode.ai) 1.x или 2.x (2.x проверена на 2.7.0) или хост через [OCP](https://github.com/oakimov/opencode-plugin-compat);
 - активная подписка Cursor с доступом к API.
 
 ## Установка
@@ -88,6 +88,8 @@ bun run typecheck
 bun test
 bun run test:node-http2
 ```
+
+Когда Cursor перегружен, провайдер повторяет запрос с теми же паузами, что и Cursor CLI: до трёх повторов, пауза не больше 30 секунд. Всё это время чат молчит, затем показывает ошибку `capacity_limit`. Остановка прерывает ожидание.
 
 Подробная документация находится в [README.md](README.md) и [индексе документов](docs/README.md).
 
