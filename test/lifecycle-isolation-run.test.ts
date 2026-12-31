@@ -428,8 +428,11 @@ describe("a side request whose Run is replaced", () => {
       const prompt = [user("Run make")]
       const call = callOf(await streamParts(root, { prompt, tools: parentTools }, 2))
       await streamParts(root, { prompt: [{ role: "system", content: "Name the session" }, ...prompt] })
-      await expect(streamParts(root, { prompt: withResult(prompt, call, "ok"), tools: parentTools,
-        toolChoice: { type: "none" } }, 2)).rejects.toThrow("failed after 2 attempts")
+      // Bun's `rejects` runs the event loop inside the call. Started from the title's last HTTP/2
+      // frame, that nests in Bun's frame reader, which then drops everything the connection receives.
+      const failure = await streamParts(root, { prompt: withResult(prompt, call, "ok"), tools: parentTools,
+        toolChoice: { type: "none" } }, 2).then(() => undefined, (error: Error) => error)
+      expect(failure?.message).toContain("failed after 2 attempts")
       expect(requests).toHaveLength(3)
     } finally {
       if (endless === undefined) delete process.env.CURSOR_ENDLESS_RETRIES
