@@ -2019,6 +2019,35 @@ describe("opencode2 setup", () => {
       } finally { setSystemTime() }
     })
 
+    test("a restart publishes the cached models once when Cursor still lists the same ones", () => withTempHostCache(async () => {
+      let requests = 0
+      let answer = modelResponse
+      await withFetch((url) => {
+        if (!url.endsWith("/AvailableModels")) return Response.json({})
+        requests++
+        return answer()
+      }, async () => {
+        const restart = async () => {
+          const host = connectedContext()
+          const before = requests
+          const cleanup = await setupPlugin(host.ctx)
+          await until(() => requests > before)
+          await Bun.sleep(20)
+          return { ...host, cleanup }
+        }
+        await (await restart()).cleanup()
+        const same = await restart()
+        expect(same.reloads).toEqual(["provider"])
+        expect([...same.inventory.models.keys()]).toEqual(["cursor/new-model"])
+        await same.cleanup()
+        answer = seedResponse
+        const changed = await restart()
+        expect(changed.reloads).toEqual(["provider", "provider"])
+        expect([...changed.inventory.models.keys()]).toEqual([cachedKey])
+        await changed.cleanup()
+      })
+    }))
+
     test("one in-place refresh serves simultaneous activity at the original expiry and updates alias lookup", async () => {
       const discovery = deferred()
       let requests = 0

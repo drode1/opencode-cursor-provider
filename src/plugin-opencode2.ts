@@ -20,6 +20,7 @@ import {
   isCacheFresh,
   readCache,
   revalidateModelCache,
+  sameModels,
   type ModelCache,
   type ModelInfo,
 } from "./models.js"
@@ -389,6 +390,9 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
         return undefined
       })
       if (!current()) return false
+      // A reload rebuilds the host's whole model list. The recheck after a start usually brings what the cache held.
+      if (inventoryPublished && sameModels(next, models)
+        && JSON.stringify(connection) === JSON.stringify(sourceConnection)) return true
       const candidate: Inventory = { models: next, connection, current }
       candidateInventory = candidate
       try {
