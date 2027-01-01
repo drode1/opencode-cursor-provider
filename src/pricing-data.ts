@@ -226,9 +226,9 @@ export const CURSOR_MODEL_COSTS = {
     "cache_read": 0.075
   },
   "gemini-3.8-flash": {
-    "input": 0.75,
-    "output": 3.75,
-    "cache_read": 0.075
+    "input": 1.5,
+    "output": 7.5,
+    "cache_read": 0.15
   },
   "gemini-4-argon": {
     "input": 4,
