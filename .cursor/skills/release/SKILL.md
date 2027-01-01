@@ -37,7 +37,7 @@ bash scripts/live-test.sh
 
 `generate:images` needs a Cursor credential. It probes each model Cursor lists once, when that model has no recorded result. It does not retest a recorded model unless `--model <id>` or `--all` is requested, and it does not drop ids the account does not list unless `--prune` is requested. A failed or unclear probe changes nothing: an untested model is tried again next time, and a retested one keeps its previous result. Rerun until exit 0.
 
-Pricing: map any new Cursor display name in `scripts/generate-cursor-pricing.ts`, add the wire id to `test/fixtures/cursor-pricing-models.txt`, and update the offline snapshot under `test/fixtures/pricing-offline/` so the saved inputs regenerate `src/pricing-data.ts` byte for byte:
+Pricing: `generate:pricing` warns about models that are new in the docs and leaves them without a price. Map each one whose id the docs or the live model list confirm in `scripts/generate-cursor-pricing.ts`, add the wire id to `test/fixtures/cursor-pricing-models.txt`, and update the offline snapshot under `test/fixtures/pricing-offline/` so the saved inputs regenerate `src/pricing-data.ts` byte for byte:
 
 - pricing bullet in `pricing.md`
 - context stub in `context.md`

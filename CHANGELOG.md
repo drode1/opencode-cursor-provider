@@ -13,6 +13,7 @@
 - OpenCode 2.x starts with less work: the model list is published once instead of twice when Cursor still lists the models the cache held, and loading the plugin no longer runs the bundled policy program.
 - The provider uses protobufjs 8. Messages to and from Cursor are unchanged.
 - The Cursor usage pill and popover in OpenCode Desktop target GUI contract `1.23` and need Desktop 2.6.7 or newer. They look and work as before; the screen is now written in TSX.
+- A model that is new in Cursor's docs no longer stops a release. The price refresh warns and leaves it without a price; a known model that loses its price still stops the release.
 
 ### Fixed
 

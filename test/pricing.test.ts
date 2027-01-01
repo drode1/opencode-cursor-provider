@@ -1687,6 +1687,31 @@ ${item(span, "Claude 4 Sonnet", "")}
     ).costs["deepseek-v41-flash-1017"]).toEqual({ input: 0.3, output: 1.2, cache_read: 0.006 })
   })
 
+  it("leaves a model that is new in the docs without a price instead of failing", () => {
+    const row = (name: string, input: number) => `* ${name} (Maker): input $${input}/M, cache write -, cache read -, output $9/M\n`
+    const page = (title: string) => `# ${title}\n* Context window: 256k\n* Max context: 1M\n`
+    const before = assemblePricing(row("Grok 4.7", 2), page("Grok 4.7"), [])
+    const after = assemblePricing(
+      row("Grok 4.7", 2) + row("Nova 1", 1) + row("Nova 1 (Fast)", 2) + row("Nova 1 640k", 3) + row("Nova 1 640k (Fast)", 4),
+      page("Grok 4.7") + page("Nova 1") + page("Nova 2"),
+      [],
+    )
+    expect(before.newModels).toEqual([])
+    expect(after.newModels).toEqual(["Nova 1", "Nova 2"])
+    expect(after.costs).toEqual(before.costs)
+    expect(after.contexts).toEqual(before.contexts)
+  })
+
+  it("still fails on an unknown row of a known model and on a priced model that disappears", () => {
+    const price = "(Maker): input $3/M, cache write -, cache read -, output $9/M"
+    // Dropping this row would bill the long context at the base rate.
+    expect(() => buildPricing(`* Gemini 4 Argon ${price}\n* Gemini 4 Argon 2M ${price}`)).toThrow("Gemini 4 Argon 2M")
+    // check:pricing reads this list, so every priced model must be in it.
+    const listed = readFileSync(join(import.meta.dir, "fixtures", "cursor-pricing-models.txt"), "utf8").split("\n")
+    const selectable = Object.keys(modelsToConfig(loadSelectableCatalog() as ModelInfo[]))
+    expect(Object.keys(CURSOR_MODEL_COSTS).filter((id) => !listed.includes(id) && !selectable.includes(id))).toEqual([])
+  })
+
   it("reads the current bullet prices and model-page context windows", () => {
     const notes = pricingNotesFromHtml(
       `<li><span class="text-primary font-medium">Claude 4 Sonnet 1M<!-- -->:</span> <!-- -->The cost is 2x when the input exceeds 200k tokens</li>`,

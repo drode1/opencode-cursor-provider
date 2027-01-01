@@ -42,8 +42,10 @@
  *
  * Also runs automatically before npm publish (GitHub Actions publish.yml and
  * package.json prepublishOnly) so released packages carry current docs rates.
- * Run and commit a successful refresh before any version bump or v* tag —
- * unmapped display names fail publish CI.
+ * Run and commit a successful refresh before any version bump or v* tag.
+ * A model that is new in the docs is a warning: the plugin works without its
+ * price. An unknown row of a known model fails, and check:pricing fails when
+ * a model that had a price loses it, for example because Cursor renamed it.
  */
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -537,7 +539,7 @@ function isPricingTableHeader(cells: string[]): boolean {
 /**
  * Map a docs display name onto a catalog / pricing id.
  * `Model (Fast)` rows become synthetic `<id>-fast` entries, matching the `-1m`
- * long-context split. Unmapped names return undefined so the caller can throw.
+ * long-context split. Unmapped names return undefined.
  */
 export function catalogIdForPricingDisplayName(displayName: string): string | undefined {
   const direct = DISPLAY_NAME_TO_MODEL_ID[displayName]
@@ -546,6 +548,15 @@ export function catalogIdForPricingDisplayName(displayName: string): string | un
   if (!fast) return undefined
   const baseId = DISPLAY_NAME_TO_MODEL_ID[fast[1]!]
   return baseId ? `${baseId}-fast` : undefined
+}
+
+/**
+ * A docs row for a model this file does not know yet. Another row of a known
+ * model is not one: skipping it would leave that model's price incomplete.
+ */
+function isNewModel(displayName: string): boolean {
+  const base = baseDisplayName(displayName)
+  return !Object.hasOwn(DISPLAY_NAME_TO_MODEL_ID, base) && !SKIP_DISPLAY_NAMES.has(base)
 }
 
 /**
@@ -752,6 +763,8 @@ export type PricingBuild = {
    * Price ids whose own flat rate covers long context.
    */
   longCoveredByBase: Set<string>
+  /** Docs names of models this file does not map. They get no price. */
+  newModels: Set<string>
 }
 
 /** A recorded AvailableModels entry. Generation uses it to find pricing gaps. */
@@ -1538,6 +1551,7 @@ export function buildPricing(
     entry: OpenCodeModelCost
   }> = []
   const longCoveredByBase = new Set<string>()
+  const newModels = new Set<string>()
 
   for (const row of rows) {
     const fastModeId = fastModeModelId(row.displayName)
@@ -1551,6 +1565,10 @@ export function buildPricing(
     if (SKIP_DISPLAY_NAMES.has(row.displayName)) continue
 
     const modelId = catalogIdForPricingDisplayName(row.displayName)
+    if (!modelId && isNewModel(row.displayName)) {
+      newModels.add(baseDisplayName(row.displayName))
+      continue
+    }
     if (!modelId) {
       throw new Error(
         `Unmapped pricing display name ${JSON.stringify(row.displayName)}. ` +
@@ -1603,6 +1621,7 @@ export function buildPricing(
     unpriced: {},
     disagreements: [],
     longCoveredByBase,
+    newModels,
   }
 }
 
@@ -1620,7 +1639,10 @@ export function buildUnpricedModelReasons(
   return buildPricing(markdown, defaultContexts).unpriced
 }
 
-export function buildContextTable(markdown: string): Record<string, CursorModelContext> {
+export function buildContextTable(
+  markdown: string,
+  newModels: Set<string> = new Set(),
+): Record<string, CursorModelContext> {
   const table: Record<string, CursorModelContext> = {}
 
   for (const row of parseContextTable(markdown)) {
@@ -1628,6 +1650,10 @@ export function buildContextTable(markdown: string): Record<string, CursorModelC
     if (SKIP_DISPLAY_NAMES.has(row.displayName)) continue
 
     const modelId = DISPLAY_NAME_TO_MODEL_ID[row.displayName]
+    if (!modelId && isNewModel(row.displayName)) {
+      newModels.add(row.displayName)
+      continue
+    }
     if (!modelId) {
       throw new Error(
         `Unmapped context display name ${JSON.stringify(row.displayName)}. ` +
@@ -1783,6 +1809,8 @@ export type PricingAssembly = {
   derived: DerivedModelPrice[]
   disagreements: PriceDisagreement[]
   pageIds: string[]
+  /** Docs names of models this file does not map, so they have no price. */
+  newModels: string[]
   /** Ids copied from the retained fallback because the docs omitted them. */
   retainedCostIds: string[]
   retainedContextIds: string[]
@@ -2309,7 +2337,7 @@ function preparePricing(
   const pricing = buildPricing(pricingMarkdown, defaultContexts, notesByName)
   const models = catalog ? pricingCatalog(catalog, pricing.costs) : undefined
   const gaps = models ? selectablePricingGaps(pricing, models) : []
-  return { pricing, defaultContexts, gaps, catalog: models, contexts: buildContextTable(contextMarkdown) }
+  return { pricing, defaultContexts, gaps, catalog: models, contexts: buildContextTable(contextMarkdown, pricing.newModels) }
 }
 
 function applyModelPages(prepared: ReturnType<typeof preparePricing>, pages: readonly ModelPageInput[]) {
@@ -2362,6 +2390,7 @@ function completePricing(
     derived,
     disagreements: pricing.disagreements,
     pageIds: pages.map((page) => page.modelId).sort(),
+    newModels: [...pricing.newModels].sort(),
     retainedCostIds: retained.retainedCostIds,
     retainedContextIds: retained.retainedContextIds,
   }
@@ -2541,6 +2570,12 @@ async function main(): Promise<void> {
     console.log(
       `Retained from main ${RETAINED_PRICING_COMMIT}: ` +
         `${assembled.retainedCostIds.length} prices, ${assembled.retainedContextIds.length} context windows`,
+    )
+  }
+  if (assembled.newModels.length > 0) {
+    console.warn(
+      `Warning: new in Cursor's docs, left without a price: ${assembled.newModels.join(", ")}. ` +
+        `Map them in DISPLAY_NAME_TO_MODEL_ID or SKIP_DISPLAY_NAMES.`,
     )
   }
   for (const price of derived) {
