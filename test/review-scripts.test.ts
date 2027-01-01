@@ -3576,10 +3576,6 @@ print("SAW=" + str(found))
     expect(yaml).toContain("- &userns-step")
     expect(yaml).not.toContain("- *userns-step")
     expect(yaml).not.toMatch(/^  coverage:\s*$/m)
-    const publish = fs.readFileSync(path.join(root, ".github/workflows/publish.yml"), "utf8")
-    expect(publish).not.toContain("bash scripts/ci-enable-userns.sh")
-    expect(publish).toContain("kernel.apparmor_restrict_unprivileged_userns")
-    expect(publish).toContain("Allow user namespaces")
   })
 
   it.skipIf(posixOnly)("shares independent signed Ubuntu mirrors between tests and coverage and stops on update failure", () => {

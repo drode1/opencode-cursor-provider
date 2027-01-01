@@ -14,10 +14,13 @@
 #   - Do not push the tag by hand: a push to main with a new version builds the
 #     package and creates tag vX.Y.Z on the built files, because OpenCode does
 #     not build Git plugins. A manual run builds without publishing.
+#   - Every push to main is checked once, by the check job (ci.yml). The release
+#     packages are built next to it without repeating those checks, and nothing
+#     is published until both are green.
 #   - Fork versions: upstream X.Y.Z becomes X.Y.(Z*100+100) and counts up from
 #     there (0.11.0 -> 0.11.100, 0.11.101). Never push upstream v* tags here.
 #   - The build job runs install → refresh Cursor pricing → coverage check →
-#     typecheck → test → build → pack → install check of the archive.
+#     build → pack → install check of the archive.
 #   - Only the release job can write; it attaches that archive to the release
 #     (scripts/publish-github-release.sh). Rerunning failed jobs is safe.
 #   - Pricing is regenerated from https://docs.grok.com/build/agents-window/models-and-pricing.md
@@ -31,17 +34,17 @@ name: Release
 on:
   push:
     branches: [main]
-    paths: [package.json]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
+  check:
+    name: Check
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+
   version:
     name: Read version
     runs-on: ubuntu-latest
@@ -137,7 +140,7 @@ jobs:
           retention-days: 1
 
   build:
-    name: Verify and pack
+    name: Pack
     needs: [version, sidecar]
     if: github.event_name == 'workflow_dispatch' || needs.version.outputs.exists == 'false'
     runs-on: ubuntu-latest
@@ -162,11 +165,6 @@ jobs:
       - name: Install
         run: bun install --frozen-lockfile
 
-      # OpenCode's default interactive shell is zsh; shell-timeout's ZDOTDIR
-      # injector integration test needs /bin/zsh (absent on stock ubuntu-latest).
-      - name: Install zsh
-        run: sudo apt-get update && sudo apt-get install -y zsh
-
       - name: Download sidecar matrix
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -184,68 +182,14 @@ jobs:
       - name: Check pricing coverage
         run: bun run check:pricing
 
-      - name: Typecheck
-        run: bun run typecheck
-
-      - name: Install pinned Rust toolchain for package build
-        shell: bash
-        run: |
-          set -euo pipefail
-          mapfile -t rust_values < <(node -e '
-            const fs = require("fs");
-            const entry = JSON.parse(fs.readFileSync(".deploy/sidecar-platform-matrix.json", "utf8"))
-              .find(item => item.platform === "linux-x64");
-            if (!entry) process.exit(1);
-            for (const key of ["rustup_host", "rustup_sha256"]) console.log(entry[key]);
-          ')
-          toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
-          test -n "$toolchain"
-          bash .deploy/setup-rust.sh "${rust_values[0]}" "${rust_values[1]}" "$toolchain"
-          export PATH="$HOME/.cargo/bin:$PATH"
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          rustup override set "$toolchain"
-          rustc --version
-
-      - name: Build Rust sidecar
-        run: bun run bundle:sidecar
-
       - name: Verify sidecar matrix
         run: |
           node .deploy/restore-sidecar-modes.mjs
           node .deploy/verify-sidecar-layout.mjs
 
-      # Same probe as ci.yml: isolation tests fail closed without unshare userns.
-      - name: Allow user namespaces
-        run: |
-          set -euo pipefail
-          probe() {
-            unshare --user --map-root-user --mount --pid --fork --mount-proc true
-          }
-          if probe >/dev/null 2>&1; then
-            echo "user namespaces already available"
-            exit 0
-          fi
-          sysctl_path=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
-          if [[ -r "$sysctl_path" && "$(cat "$sysctl_path")" != "0" ]]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
-          clone_path=/proc/sys/kernel/unprivileged_userns_clone
-          if [[ -r "$clone_path" && "$(cat "$clone_path")" != "1" ]]; then
-            sudo sysctl -w kernel.unprivileged_userns_clone=1
-          fi
-          if probe >/dev/null 2>&1; then
-            echo "user namespaces enabled"
-            exit 0
-          fi
-          echo "unshare still cannot create a user, mount, and pid namespace." >&2
-          probe || true
-          exit 1
-
-      - name: Test
-        run: bun test
-
+      # The Rust sidecars come from the matrix above, so only the JavaScript is built here.
       - name: Build
-        run: bun run build
+        run: bunx tsc && bun run build:gui
 
       - name: Pack and verify the release archive
         run: |
@@ -266,11 +210,14 @@ jobs:
 
   release:
     name: Publish GitHub release
-    needs: [version, build]
+    needs: [version, check, build]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
 
     steps:
       - name: Checkout
@@ -285,10 +232,18 @@ jobs:
           path: ${{ runner.temp }}/release
 
       - name: Tag the built package
+        id: tag
         env:
           TAG: ${{ needs.version.outputs.tag }}
         run: |
           set -euo pipefail
+          # Another push with the same version can be released first: its tag stays.
+          git fetch --no-tags origin "+refs/tags/$TAG:refs/tags/$TAG" 2>/dev/null || true
+          if source="$(git rev-parse -q --verify "$TAG^{commit}^")" && [[ "$source" != "$GITHUB_SHA" ]]; then
+            echo "$TAG уже выпущен из коммита $source"
+            exit 0
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           # A rerun keeps the tag that the first attempt pushed.
@@ -313,6 +268,7 @@ jobs:
           fi
 
       - name: Create the release and attach the archive
+        if: steps.tag.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

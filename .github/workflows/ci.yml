@@ -1,12 +1,11 @@
 # PR / main CI: typecheck, unit tests, and a post-build architecture scan.
-# Release publish (v* tags) stays in publish.yml.
+# A push to main runs it from publish.yml, which releases a new version after it.
 
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read

@@ -40,7 +40,7 @@ function withTemp<T>(run: (directory: string) => T): T {
   }
 }
 
-type Job = { if?: string; permissions?: Record<string, string>; needs?: string | string[] }
+type Job = { if?: string; permissions?: Record<string, string>; needs?: string | string[]; uses?: string }
 const workflow = Bun.YAML.parse(fs.readFileSync(path.join(root, ".github/workflows/publish.yml"), "utf8")) as {
   permissions: Record<string, string>
   jobs: Record<string, Job>
@@ -55,7 +55,12 @@ describe("release workflow", () => {
     expect(writers).toEqual(["release"])
     expect(workflow.jobs.release).toMatchObject({
       if: "github.event_name == 'push' && github.ref == 'refs/heads/main'",
-      needs: ["version", "build"],
+      needs: ["version", "check", "build"],
+    })
+    // Every push to main runs the full check, and the release waits for it.
+    expect(workflow.jobs.check).toMatchObject({
+      if: "github.event_name == 'push'",
+      uses: "./.github/workflows/ci.yml",
     })
   })
 })

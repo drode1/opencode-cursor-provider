@@ -1,6 +1,6 @@
 ---
 name: release
-description: Release cursor-opencode-provider from main (version bump, changelog finalize, tag, npm publish verification). Use whenever the user asks to release, ship, publish, bump the version, cut a v* tag, or push a release of this package — even if they only say "release" or "publish to npm". Work on main only; never open a PR.
+description: Release cursor-opencode-provider from main (version bump, changelog finalize, GitHub release verification). Use whenever the user asks to release, ship, publish, bump the version, cut a v* tag, or push a release of this package — even if they only say "release". Work on main only; never open a PR.
 ---
 
 # Release cursor-opencode-provider
@@ -68,25 +68,18 @@ Re-check this after commit 1. A pricing-only addition is a patch; an Unreleased 
 2. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` (UTC date) and insert a fresh empty `## [Unreleased]` above it.
 3. Commit as `release: vX.Y.Z` and push to `main`. This commit contains only the version and the changelog heading.
 
-Do not tag yet. Do not include mapping, fixture, test, or skill fixes in this commit.
+Do not tag. Do not include mapping, fixture, test, or skill fixes in this commit.
 
-## 5. Wait for CI on the version commit
+## 5. Wait for the Release run
 
-Wait until every CI job on that pushed commit has finished green. If any job fails, stop without tagging and report.
+The push of the version commit starts the Release workflow. It checks the commit once, builds the packages next to that check, and only when both are green creates tag `vX.Y.Z` on the built files and the GitHub release. Do not tag by hand.
 
-## 6. Tag and Publish
+Wait until every job of that run has finished green. If a job fails, stop and report. Rerunning the failed jobs is safe.
 
-1. Tag `vX.Y.Z` on that exact commit and push the tag.
-2. Wait for the Publish workflow run for the tag to finish green.
+## 6. Verify the release
 
-## 7. Verify on npm
-
-Confirm:
-
-- `npm view cursor-opencode-provider version` equals `X.Y.Z`
-- `npm view cursor-opencode-provider dist-tags.latest` equals `X.Y.Z`
-- provenance attestation is present
+Confirm that tag `vX.Y.Z` exists, its commit names the version commit as its source, and the GitHub release carries `cursor-opencode-provider-X.Y.Z.tgz`.
 
 ## Report
 
-Briefly report: version and why patch or minor, check results, both commit SHAs, tag, Publish run URL, and npm verification.
+Briefly report: version and why patch or minor, check results, both commit SHAs, tag, and Release run URL.
