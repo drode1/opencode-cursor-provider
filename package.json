@@ -8,7 +8,7 @@
   "author": "oakimov",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/drode1/opencode-cursor-provider.git"
+    "url": "git+ssh://git@github.com/drode1/opencode-cursor-provider.git"
   },
   "bugs": {
     "url": "https://github.com/drode1/opencode-cursor-provider/issues"
