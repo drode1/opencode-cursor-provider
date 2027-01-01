@@ -12,7 +12,8 @@
  * retested model keeps its previous result. `--model` and `--all` retest
  * recorded models on request. Results are never removed implicitly: the live
  * list is per account, so `--prune` alone drops ids it no longer lists. Needs a
- * Cursor credential: `CURSOR_API_KEY`, else the browser login OpenCode stored.
+ * Cursor credential: `CURSOR_API_KEY`, else the active Cursor login of OpenCode
+ * 2.x, else the one OpenCode 1.x stored. The login is never printed.
  *
  *   bun run generate:images                   # probe newly listed models only
  *   bun run generate:images -- --model <id>   # retest these ids (repeatable)
@@ -21,11 +22,13 @@
  *   bun run generate:images -- --check        # fail if a live model has no result
  */
 
+import { spawnSync } from "node:child_process"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import { CURSOR_IMAGE_INPUT } from "../src/image-input-data.js"
+import { decodeJwtExpiryMs } from "../src/auth.js"
 import { createCursor } from "../src/index.js"
 import { readStoredAuth } from "../src/context/auth-store.js"
 import { getHostCacheDirOverride, setHostCacheDirOverride } from "../src/context/paths.js"
@@ -33,7 +36,7 @@ import { resolveBearerToken } from "../src/auth-renewal.js"
 import { settleRunSavesForTests } from "../src/language-model.js"
 import { fetchModels, writeCache } from "../src/models.js"
 import { sessionManager } from "../src/session.js"
-import { MODEL_CACHE_SCHEMA_VERSION } from "../src/shared.js"
+import { CURSOR_PROVIDER_ID, MODEL_CACHE_SCHEMA_VERSION } from "../src/shared.js"
 
 /** The text drawn in the probe image; a model that cannot see it cannot guess it. */
 export const IMAGE_PROBE_CODE = "Q4X8-2756"
@@ -145,16 +148,55 @@ export function probeFailureReport(
   ]
 }
 
-async function credential(): Promise<{ accessToken: string } | { apiKey: string }> {
+type ProbeCredential = { accessToken: string } | { apiKey: string }
+
+/** The desktop app on macOS carries its own CLI, which is not in PATH. */
+const OPENCODE_CLIS = [
+  "opencode",
+  "/Applications/OpenCode Dev.app/Contents/Resources/opencode-cli",
+  "/Applications/OpenCode.app/Contents/Resources/opencode-cli",
+]
+
+function sessionCredential(access: string, expires: number): ProbeCredential {
+  // Renewing here would rotate the stored login without saving it.
+  if (expires <= Date.now()) throw new Error("The stored Cursor login has expired; sign in to Cursor in OpenCode again")
+  return { accessToken: access }
+}
+
+/**
+ * The active Cursor login of OpenCode 2.x, through its own `auth export`.
+ * OpenCode 1.x has no such command, so the next CLI is tried. Nothing the
+ * command printed may reach an error message: it holds the login itself.
+ */
+export function readOpenCode2Login(clis: readonly string[] = OPENCODE_CLIS): ProbeCredential | undefined {
+  for (const cli of clis) {
+    const { stdout } = spawnSync(cli, ["auth", "export", CURSOR_PROVIDER_ID], {
+      cwd: os.homedir(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 60_000,
+    })
+    let entries: unknown
+    try {
+      entries = JSON.parse(stdout ?? "")
+    } catch {
+      continue
+    }
+    if (!Array.isArray(entries)) continue
+    const login = entries.find((entry) => entry?.integrationID === CURSOR_PROVIDER_ID && entry.active === true)?.value
+    if (login?.type === "key" && typeof login.key === "string") return { apiKey: login.key }
+    if (login?.type === "oauth" && typeof login.access === "string") {
+      return sessionCredential(login.access, decodeJwtExpiryMs(login.access) ?? login.expires)
+    }
+  }
+  return undefined
+}
+
+async function credential(): Promise<ProbeCredential> {
   const apiKey = process.env.CURSOR_API_KEY
   if (apiKey) return { apiKey }
-  const stored = await readStoredAuth("cursor")
+  const current = readOpenCode2Login()
+  if (current) return current
+  const stored = await readStoredAuth(CURSOR_PROVIDER_ID)
   if (stored?.type === "api") return { apiKey: stored.key }
-  if (stored?.type === "oauth") {
-    // Renewing here would rotate the stored login without saving it.
-    if (stored.expires <= Date.now()) throw new Error("The stored Cursor login has expired; sign in to Cursor in OpenCode again")
-    return { accessToken: stored.access }
-  }
+  if (stored?.type === "oauth") return sessionCredential(stored.access, stored.expires)
   throw new Error("No Cursor credential: set CURSOR_API_KEY or sign in to Cursor in OpenCode")
 }
 

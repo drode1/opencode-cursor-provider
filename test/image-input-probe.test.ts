@@ -1,11 +1,14 @@
 import { describe, expect, it } from "bun:test"
-import { readFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import {
   compareImageInputRecord,
   IMAGE_PROBE_CODE,
   imageProbeVerdict,
   planImageProbe,
   probeFailureReport,
+  readOpenCode2Login,
   renderImageInputModule,
   staleNotice,
 } from "../scripts/probe-cursor-image-input.js"
@@ -26,6 +29,38 @@ describe("live image-input probe", () => {
       "NO IMAGE. Actually I can see a red square.",
     ]) {
       expect(imageProbeVerdict(reply)).toBeUndefined()
+    }
+  })
+
+  it.skipIf(process.platform === "win32")("takes the active Cursor login from the first OpenCode that can export it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "opencode-cli-"))
+    try {
+      const cli = (name: string, output: string, status = 0) => {
+        const file = join(dir, name)
+        writeFileSync(file, `#!/bin/sh\n[ "$*" = "auth export cursor" ] || exit 3\ncat <<'END'\n${output}\nEND\nexit ${status}\n`, { mode: 0o755 })
+        return file
+      }
+      const entry = (value: object, active = true, integrationID = "cursor") => ({ integrationID, active, value })
+      const session = (access: string, expires: number) => ({ type: "oauth", access, refresh: "r", expires })
+      const later = Date.now() + 60_000
+      const missing = join(dir, "missing")
+      const classic = cli("classic", "opencode auth: unknown command export", 1)
+      const signedOut = cli("signed-out", "[]")
+      const current = cli("current", JSON.stringify([
+        entry(session("other-provider", later), true, "openai"),
+        entry(session("previous-account", later), false),
+        entry(session("current-account", later)),
+      ]))
+      expect(readOpenCode2Login([missing, classic, signedOut, current])).toEqual({ accessToken: "current-account" })
+      expect(readOpenCode2Login([cli("key", JSON.stringify([entry({ type: "key", key: "crsr_x" })]))])).toEqual({ apiKey: "crsr_x" })
+      expect(readOpenCode2Login([missing, classic, signedOut])).toBeUndefined()
+      // The host moves `expires` when a renewal has to wait; the token's own expiry decides.
+      const token = `h.${Buffer.from(JSON.stringify({ exp: Math.floor(later / 1000) })).toString("base64url")}.s`
+      expect(readOpenCode2Login([cli("waiting", JSON.stringify([entry(session(token, 1))]))])).toEqual({ accessToken: token })
+      expect(() => readOpenCode2Login([cli("expired", JSON.stringify([entry(session("secret-token", 1))]))]))
+        .toThrow(/^The stored Cursor login has expired; sign in to Cursor in OpenCode again$/)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 
