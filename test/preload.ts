@@ -1,7 +1,8 @@
-import { afterAll, afterEach } from "bun:test"
+import { afterAll, afterEach, mock } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import * as pricingSnapshot from "./fixtures/pricing-data.snapshot.js"
 import { installNetworkGuard, takeNetworkAttempts } from "./network-guard.js"
 import { SYSTEM_TOOLS } from "./system-path.js"
 import { runRunEnd, runTestEnd } from "./test-end.js"
@@ -91,6 +92,14 @@ if (sidecarCandidate) process.env.CURSOR_PROVIDER_SIDECAR = sidecarCandidate
 
 /** Nothing a test does reaches Cursor or any other host (`test/network-guard.ts`). */
 installNetworkGuard()
+
+/**
+ * A release refreshes src/pricing-data.ts from Cursor's docs and then runs the
+ * tests, and Cursor changes prices at any time. Tests check the code, so they
+ * run on prices made from the saved docs; generate:pricing and check:pricing
+ * judge the live ones.
+ */
+mock.module("../src/pricing-data.js", () => pricingSnapshot)
 
 const removeRunTmp = () => fs.rmSync(runRoot, { recursive: true, force: true })
 process.on("exit", removeRunTmp)

@@ -31,6 +31,7 @@
  *   bun run generate:pricing
  *   bun run generate:pricing -- --from-file pricing.md --context-from-file context.md --notes-from-file notes.html --pages-from-dir pages --provider-pages-from-dir providers
  *   bun run generate:pricing -- --check   # exit 1 if committed data is stale
+ *   ... --output test/fixtures/pricing-data.snapshot.ts   # with the saved inputs: the data the tests run on
  *
  * `--from-file` together with `--context-from-file` makes no network request.
  * `--notes-from-file` is the saved pricing HTML when the markdown prices are
@@ -44,8 +45,10 @@
  * package.json prepublishOnly) so released packages carry current docs rates.
  * Run and commit a successful refresh before any version bump or v* tag.
  * A model that is new in the docs is a warning: the plugin works without its
- * price. An unknown row of a known model fails, and check:pricing fails when
- * a model that had a price loses it, for example because Cursor renamed it.
+ * price. A model that leaves the docs, or is renamed there, is one too: it keeps
+ * the price of the last refresh. An unknown row of a known model fails.
+ * Tests run on test/fixtures/pricing-data.snapshot.ts, so a changed price does
+ * not fail them.
  */
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -56,6 +59,7 @@ import {
   RETAINED_CURSOR_COSTS,
   RETAINED_PRICING_COMMIT,
 } from "./retained-cursor-pricing.js"
+import { CURSOR_MODEL_CONTEXTS, CURSOR_MODEL_COSTS } from "../src/pricing-data.js"
 
 /** Index of the model pages that publish context windows. Each `<loc>.md` is fetched. */
 export const CURSOR_DOCS_SITEMAP_URL = "https://docs.grok.com/sitemap.xml"
@@ -289,6 +293,7 @@ type Options = {
   notesFromFile?: string
   pagesFromDir?: string
   providerPagesFromDir?: string
+  output?: string
   check: boolean
 }
 
@@ -306,6 +311,8 @@ export function parseArgs(argv: string[]): Options {
       options.pagesFromDir = argv[++i]
     } else if (arg === "--provider-pages-from-dir" && argv[i + 1]) {
       options.providerPagesFromDir = argv[++i]
+    } else if (arg === "--output" && argv[i + 1]) {
+      options.output = argv[++i]
     } else if (arg === "--check") {
       options.check = true
     } else {
@@ -1814,6 +1821,14 @@ export type PricingAssembly = {
   /** Ids copied from the retained fallback because the docs omitted them. */
   retainedCostIds: string[]
   retainedContextIds: string[]
+  /** Ids copied from the last refresh because the docs no longer list them. */
+  keptIds: string[]
+}
+
+/** The committed result of the last refresh. */
+export type LastRefresh = {
+  costs: Readonly<Record<string, OpenCodeModelCost>>
+  contexts: Readonly<Record<string, CursorModelContext>>
 }
 
 /**
@@ -2321,10 +2336,11 @@ export function assemblePricing(
   catalog?: readonly SelectableCatalogModel[],
   providerPages: readonly ProviderPageInput[] = [],
   notesByName: ReadonlyMap<string, string> = new Map(),
+  last?: LastRefresh,
 ): PricingAssembly {
   const prepared = preparePricing(pricingMarkdown, contextMarkdown, catalog, notesByName)
   const supplied = applyModelPages(prepared, pages)
-  return completePricing(prepared, supplied, pages, providerPages)
+  return completePricing(prepared, supplied, pages, providerPages, last)
 }
 
 function preparePricing(
@@ -2364,6 +2380,7 @@ function completePricing(
   supplied: ReturnType<typeof applyModelPages>,
   pages: readonly ModelPageInput[],
   providerPages: readonly ProviderPageInput[],
+  last: LastRefresh = { costs: {}, contexts: {} },
 ): PricingAssembly {
   const { pricing, catalog, contexts } = prepared
   const { derived, fastIds, geminiGap, unpublished } = supplied
@@ -2378,6 +2395,13 @@ function completePricing(
     derived.push(...priceFromProviderPages(pricing, fastIds, providerPages))
   }
   const retained = applyRetainedFallbacks(pricing.costs, contexts)
+  const keptIds = new Set<string>()
+  for (const part of ["costs", "contexts"] as const) {
+    const gone = Object.keys(last[part]).filter((id) => !Object.hasOwn(retained[part], id))
+    for (const id of gone) keptIds.add(id)
+    const kept = Object.fromEntries(gone.map((id) => [id, structuredClone(last[part][id])]))
+    Object.assign(retained, { [part]: sortRecord({ ...retained[part], ...kept }) })
+  }
   if (catalog) {
     assertSelectablePriced(catalog, retained.costs, { long: pricing.longCoveredByBase }, unpublished)
   }
@@ -2393,6 +2417,7 @@ function completePricing(
     newModels: [...pricing.newModels].sort(),
     retainedCostIds: retained.retainedCostIds,
     retainedContextIds: retained.retainedContextIds,
+    keptIds: [...keptIds].sort(),
   }
 }
 
@@ -2547,7 +2572,9 @@ async function main(): Promise<void> {
       providerPages = await loadProviderPages(providers)
     }
   }
-  const assembled = completePricing(prepared, supplied, pages, providerPages)
+  // Saved inputs must give the same result whatever the last refresh wrote.
+  const last = offline ? undefined : JSON.parse(JSON.stringify({ costs: CURSOR_MODEL_COSTS, contexts: CURSOR_MODEL_CONTEXTS })) as LastRefresh
+  const assembled = completePricing(prepared, supplied, pages, providerPages, last)
   const derived = assembled.derived
   const pricingTable = assembled.costs
   const contextTable = assembled.contexts
@@ -2556,7 +2583,7 @@ async function main(): Promise<void> {
     assembled.unpriced,
     contextTable,
   )
-  const dest = outputPath()
+  const dest = options.output ? path.resolve(options.output) : outputPath()
   console.log(`Model pages: ${pages.length}${options.pagesFromDir ? ` from ${options.pagesFromDir}` : ""}`)
   if (pageIds.length > 0) console.log(`Page gaps: ${pageIds.join(", ")}`)
   if (providers.length > 0) {
@@ -2571,6 +2598,9 @@ async function main(): Promise<void> {
       `Retained from main ${RETAINED_PRICING_COMMIT}: ` +
         `${assembled.retainedCostIds.length} prices, ${assembled.retainedContextIds.length} context windows`,
     )
+  }
+  if (assembled.keptIds.length > 0) {
+    console.warn(`Warning: no longer in Cursor's docs, kept from the last refresh: ${assembled.keptIds.join(", ")}.`)
   }
   if (assembled.newModels.length > 0) {
     console.warn(
@@ -2597,7 +2627,7 @@ async function main(): Promise<void> {
   if (options.check) {
     const current = readFileSync(dest, "utf8")
     if (current !== next) {
-      console.error("src/pricing-data.ts is stale. Run: bun run generate:pricing")
+      console.error(`${path.relative(repoRoot(), dest)} is stale. Run: bun run generate:pricing`)
       process.exit(1)
     }
     console.log(

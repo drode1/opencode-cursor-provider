@@ -10,7 +10,7 @@ import {
   getCursorModelCost,
   toOpenCode2Costs,
 } from "../src/pricing.js"
-import { CURSOR_UNPRICED_MODEL_REASONS } from "../src/pricing-data.js"
+import { CURSOR_UNPRICED_MODEL_REASONS } from "./fixtures/pricing-data.snapshot.js"
 
 /**
  * Recorded AvailableModels catalog (this account, 2026-11-19). The provider

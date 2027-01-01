@@ -49,7 +49,7 @@ import {
   CURSOR_MODEL_CONTEXTS,
   CURSOR_MODEL_COSTS,
   CURSOR_UNPRICED_MODEL_REASONS,
-} from "../src/pricing-data.js"
+} from "./fixtures/pricing-data.snapshot.js"
 
 describe("pricing", () => {
   it("keeps inherited object keys unpriced, including synthetic context suffixes", () => {
@@ -1062,7 +1062,7 @@ describe("pricing", () => {
     }
   })
 
-  it("reproduces committed prices from saved files and does not fetch", () => {
+  it("reproduces the snapshot from saved files and does not fetch", () => {
     // pages/ holds only the selectable gaps. A markdown row needs no file.
     const root = join(import.meta.dir, "fixtures", "pricing-offline")
     const pricingMarkdown = readFileSync(join(root, "pricing.md"), "utf8")
@@ -1202,6 +1202,7 @@ describe("pricing", () => {
       "--notes-from-file", join(root, "notes.html"),
       "--pages-from-dir", join(root, "pages"),
       "--provider-pages-from-dir", join(root, "providers"),
+      "--output", join(import.meta.dir, "fixtures", "pricing-data.snapshot.ts"),
     ])
     expect({ status: result.exitCode, error: result.stderr.toString() }).toEqual({ status: 0, error: "" })
   })
@@ -1702,7 +1703,26 @@ ${item(span, "Claude 4 Sonnet", "")}
     expect(after.contexts).toEqual(before.contexts)
   })
 
-  it("still fails on an unknown row of a known model and on a priced model that disappears", () => {
+  it("keeps the last refresh for a model that left the docs, and a docs price replaces it", () => {
+    const old = { input: 7, output: 8, tiers: [{ tier: { type: "context" as const, size: 256_000 }, input: 9, output: 10 }] }
+    const last = {
+      costs: { "composer-2.5": old, "grok-5-beta": old, "gpt-5.4": old },
+      contexts: { "composer-2.5": { maxContext: 1 }, "grok-5-beta": { maxContext: 256_000 } },
+    }
+    const refresh = assemblePricing(
+      "* Composer 2.5 (Cursor): input $1/M, cache write -, cache read -, output $2/M",
+      "# Composer 2.5\n* Context window: 200k\n* Max context: -", [], undefined, [], new Map(), last,
+    )
+    expect(refresh.costs["grok-5-beta"]).toEqual(old)
+    expect(refresh.contexts["grok-5-beta"]).toEqual({ maxContext: 256_000 })
+    expect(refresh.keptIds).toEqual(["grok-5-beta"])
+    expect(refresh.costs["composer-2.5"]).toEqual({ input: 1, output: 2 })
+    expect(refresh.contexts["composer-2.5"]).toEqual({ maxContext: 200_000 })
+    // The reviewed fallback table wins over whatever the last refresh wrote.
+    expect(refresh.costs["gpt-5.4"]).toEqual(JSON.parse(JSON.stringify(RETAINED_CURSOR_COSTS["gpt-5.4"])))
+  })
+
+  it("fails on an unknown row of a known model and lists every priced model for check:pricing", () => {
     const price = "(Maker): input $3/M, cache write -, cache read -, output $9/M"
     // Dropping this row would bill the long context at the base rate.
     expect(() => buildPricing(`* Gemini 4 Argon ${price}\n* Gemini 4 Argon 2M ${price}`)).toThrow("Gemini 4 Argon 2M")
