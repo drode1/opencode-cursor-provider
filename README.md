@@ -1,4 +1,11 @@
-# cursor-opencode-provider
+# Cursor Provider for OpenCode
+
+<p align="center">
+  <a href="README.md">English</a> |
+  <a href="README_RU.md">Русский</a>
+</p>
+
+> **Disclaimer.** This is an independent plugin. It is not affiliated with, endorsed by or maintained by the OpenCode project, Anomaly or Cursor. See also [DISCLAIMER.md](DISCLAIMER.md).
 
 Use [Cursor](https://cursor.com) subscription models from [OpenCode](https://opencode.ai) by speaking Cursor's Connect-RPC agent protocol.
 
@@ -318,4 +325,4 @@ See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-[MIT](LICENSE)
+MIT, see [LICENSE](LICENSE). Based on [cursor-opencode-provider](https://github.com/oakimov/cursor-opencode-provider) by Oleksiy Akimov, whose copyright notice stays in the license.
