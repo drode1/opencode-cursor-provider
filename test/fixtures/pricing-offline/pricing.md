@@ -60,6 +60,10 @@ The pool covers Grok 4.7, Grok 4.6, Grok 4.5, and Composer 2.5. On Teams and Ent
 
 * Grok 4.7 500k (Fast) (SpaceXSI): input $6/M, cache write -, cache read $1.5/M, output $18/M
 
+* Grok 5 Beta (SpaceXSI): input $1/M, cache write -, cache read $0.1/M, output $3/M
+
+* Grok 5 Beta 576k (SpaceXSI): input $2/M, cache write -, cache read $0.2/M, output $6/M
+
 These rates apply when you buy additional usage beyond the weekly pool.
 
 ## Third-party models

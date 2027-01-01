@@ -800,6 +800,22 @@ export const CURSOR_MODEL_COSTS = {
       }
     ]
   },
+  "grok-5-beta": {
+    "input": 1,
+    "output": 3,
+    "cache_read": 0.1,
+    "tiers": [
+      {
+        "tier": {
+          "type": "context",
+          "size": 256000
+        },
+        "input": 2,
+        "output": 6,
+        "cache_read": 0.2
+      }
+    ]
+  },
   "kimi-k2.7-code": {
     "input": 0.95,
     "output": 4,
@@ -1050,6 +1066,10 @@ export const CURSOR_MODEL_CONTEXTS = {
   "grok-4.7": {
     "maxContext": 256000,
     "maxContextForMaxMode": 500000
+  },
+  "grok-5-beta": {
+    "maxContext": 256000,
+    "maxContextForMaxMode": 576000
   },
   "kimi-k2.7-code": {
     "maxContext": 262000

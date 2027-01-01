@@ -173,6 +173,8 @@ const DISPLAY_NAME_TO_MODEL_ID: Record<string, string> = {
   "Grok 4.7": "grok-4.7",
   // Explicit long-context row; same wire id as the base model (like Claude 1M).
   "Grok 4.7 500k": "grok-4.7",
+  "Grok 5 Beta": "grok-5-beta",
+  "Grok 5 Beta 576k": "grok-5-beta",
   "Kimi K2.7 Code": "kimi-k2.7-code",
   "Kimi K3": "kimi-k3",
   "Muse Ember 1.1": "muse-ember-1.1",
@@ -257,6 +259,7 @@ const MODEL_PAGE_SLUG: Record<string, string> = {
   "grok-4.5": "grok-4-5",
   "grok-4.6": "grok-4-6",
   "grok-4.7": "grok-4-7",
+  "grok-5-beta": "grok-5-beta",
   "kimi-k2.7-code": "kimi-k2-7-code",
   "kimi-k3": "kimi-k3",
   "muse-ember-1.1": "muse-ember-1-1",
@@ -506,6 +509,19 @@ function fastModeBaseName(displayName: string): string | undefined {
   return /^(.*) \(fast mode\)$/i.exec(displayName)?.[1]
 }
 
+/**
+ * Cursor publishes some long-context rates as their own row, named after the
+ * model and the larger window: `Claude 4 Sonnet 1M`, `Grok 5 Beta 576k`.
+ */
+function isLongContextRow(displayName: string): boolean {
+  return /\s\d+[km](?: \(Fast\))?$/i.test(displayName)
+}
+
+/** The model a Fast or long-context row belongs to. */
+function baseDisplayName(displayName: string): string {
+  return displayName.replace(/\s+\((?:fast mode|Fast)\)$/i, "").replace(/\s+\d+[km]$/i, "")
+}
+
 function isPricingTableHeader(cells: string[]): boolean {
   const header = cells.map((cell) => cell.toLowerCase())
   return (
@@ -633,7 +649,7 @@ function parsePricingBullets(
       cacheRead,
       cacheWrite,
       notes: notesByName.get(displayName) ?? "",
-      isExplicitLongContextRow: /\b1M\b/i.test(displayName) || /\b500k\b/i.test(displayName),
+      isExplicitLongContextRow: isLongContextRow(displayName),
     })
   }
   return rows
@@ -689,9 +705,7 @@ function parsePricingTables(
       cacheRead,
       cacheWrite,
       notes: cells[notesIndex] ?? "",
-      // Cursor publishes some long-context rates as separate rows (`1M`, `500k`)
-      // instead of only as a note on the base model.
-      isExplicitLongContextRow: /\b1M\b/i.test(displayName) || /\b500k\b/i.test(displayName),
+      isExplicitLongContextRow: isLongContextRow(displayName),
     })
   }
 
@@ -768,11 +782,8 @@ function contextWindowForRow(
   defaults: Readonly<Record<string, number>>,
   notes = "",
 ): number {
-  const baseName = displayName
-    .replace(/\s+\((?:fast mode|Fast)\)$/i, "")
-    .replace(/\s+(?:1M|500k)$/i, "")
   // A published billing threshold can differ from the default context window.
-  const threshold = longContextThreshold(notes) ?? defaults[baseName]
+  const threshold = longContextThreshold(notes) ?? defaults[baseDisplayName(displayName)]
   if (!threshold) {
     throw new Error(
       `No context window for ${JSON.stringify(displayName)}. ` +
@@ -1505,7 +1516,7 @@ function sortRecord<T>(record: Record<string, T>): Record<string, T> {
 /**
  * Prices from pricing-table cells, or from a promotional note once `now` is
  * past the end it states. No other note is a price. An explicit
- * `1M` or `500k` row becomes a tier at the context table's default window.
+ * long-context row becomes a tier at the context table's default window.
  * `(Fast)` and `(fast mode)` rows become `<id>-fast`. Auto is not priced here.
  */
 export function buildPricing(
@@ -1827,7 +1838,7 @@ function cursorDisplayName(modelId: string): string {
   const names = Object.entries(DISPLAY_NAME_TO_MODEL_ID)
     .filter(([, id]) => id === modelId)
     .map(([name]) => name)
-    .filter((name) => !/\b(?:1M|500k|fast)\b/i.test(name))
+    .filter((name) => baseDisplayName(name) === name)
   if (names.length !== 1) {
     throw new Error(
       `No single display name for ${modelId} on a provider pricing page: ${names.join(", ") || "none"}`,

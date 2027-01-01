@@ -4,6 +4,10 @@
 
 ## [0.11.103] - 2026-12-30
 
+### Added
+
+- Grok 5 Beta pricing and context metadata from Cursor's model docs, including the long-context rate above 256k input tokens.
+
 ### Changed
 
 - OpenCode 2.x starts with less work: the model list is published once instead of twice when Cursor still lists the models the cache held, and loading the plugin no longer runs the bundled policy program.

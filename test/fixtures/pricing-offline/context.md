@@ -1651,6 +1651,17 @@ Additional usage beyond the pool at standard speed is priced at $2/M input token
 
 #### Models
 
+# Grok 5 Beta
+
+* Model ID: grok-5-beta
+
+* Context window: 256k
+
+* Max context: 576k
+
+
+#### Models
+
 # Muse Ember 1.1
 
 * Model ID: muse-ember-1.1

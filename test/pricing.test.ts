@@ -1674,6 +1674,19 @@ ${item(span, "Claude 4 Sonnet", "")}
     ).toEqual({ input: 0, output: 0, cache_read: 0 })
   })
 
+  it("prices a long-context row whatever window its name states", () => {
+    const grok = buildPricing(`
+* Grok 5 Beta (SpaceXSI): input $1/M, cache write -, cache read $0.1/M, output $3/M
+* Grok 5 Beta 576k (SpaceXSI): input $2/M, cache write -, cache read $0.2/M, output $6/M
+`, { "Grok 5 Beta": 256_000 }).costs["grok-5-beta"]!
+    expect(costForPrompt(grok, 256_000)).toEqual({ input: 1, output: 3, cache_read: 0.1 })
+    expect(costForPrompt(grok, 256_001)).toEqual({ input: 2, output: 6, cache_read: 0.2 })
+    // A number that only ends the model's own name is not a window.
+    expect(buildPricing(
+      "* DeepSeek V4.1 Flash 1017 (DeepSeek): input $0.3/M, cache write -, cache read $0.006/M, output $1.2/M",
+    ).costs["deepseek-v41-flash-1017"]).toEqual({ input: 0.3, output: 1.2, cache_read: 0.006 })
+  })
+
   it("reads the current bullet prices and model-page context windows", () => {
     const notes = pricingNotesFromHtml(
       `<li><span class="text-primary font-medium">Claude 4 Sonnet 1M<!-- -->:</span> <!-- -->The cost is 2x when the input exceeds 200k tokens</li>`,
