@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.11.104] - 2027-01-02
+
+### Changed
+
+- Updated `@ai-sdk/provider` to 4.0.43 while preserving the OpenCode 1.x and 2.x entrypoints.
+
 ## [0.11.103] - 2026-12-30
 
 ### Added
